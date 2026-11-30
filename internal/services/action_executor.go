@@ -95,6 +95,9 @@ func (e *actionExecutor) ExecuteAction(ctx context.Context, action *models.Trans
 		if transition != nil && transition.IsFinalClose && hasCallerRecipient(action) {
 			log.Printf("[ActionExecutor] incident=%s action=%q — caller SMS deferred (IsFinalClose), WhatsApp window active",
 				incident.IncidentNumber, action.Name)
+			if e.smsFeedbackPendingRepo == nil {
+				log.Printf("[SMS] flow=action: incident=%s action=%q — caller SMS deferred but smsFeedbackPendingRepo is nil, SMS will NOT be sent", incident.IncidentNumber, action.Name)
+			}
 			if e.smsFeedbackPendingRepo != nil {
 				var cfg SmsConfig
 				if err := json.Unmarshal([]byte(action.Config), &cfg); err == nil && cfg.TemplateCode != "" {
@@ -168,7 +171,7 @@ type EmailConfig struct {
 	TemplateCode           string   `json:"template_code,omitempty"` // notification template code — overrides subject/body when set
 	SubjectTemplate        string   `json:"subject_template"`
 	BodyTemplate           string   `json:"body_template"`
-	Language               string   `json:"language,omitempty"`      // "ar" or "en"; defaults to "ar" when empty
+	Language               string   `json:"language,omitempty"` // "ar" or "en"; defaults to "ar" when empty
 	IncludeIncidentDetails bool     `json:"include_incident_details"`
 	IncludeTransitionInfo  bool     `json:"include_transition_info"`
 	IncludeComments        bool     `json:"include_comments"`
@@ -238,6 +241,14 @@ func (e *actionExecutor) executeEmail(ctx context.Context, action *models.Transi
 		sentByID = &performedBy.ID
 	}
 
+	// Report link is sent once per closure per channel.
+	sendsReportLink := e.sendsReportLink(ctx, config.TemplateCode, "email", subject, body)
+	if sendsReportLink && incident.ReportLinkEmailSentAt != nil {
+		log.Printf("[EMAIL-ACTION] transition=%q incident=%s — report link email already sent at %s, skipping",
+			transitionName, incident.IncidentNumber, incident.ReportLinkEmailSentAt.Format(time.RFC3339))
+		return nil
+	}
+
 	result, err := e.notificationService.SendNotification(
 		ctx, "email", templateCode, lang,
 		emails, nil, nil,
@@ -254,6 +265,11 @@ func (e *actionExecutor) executeEmail(ctx context.Context, action *models.Transi
 	}
 	log.Printf("[EMAIL-ACTION] transition=%q incident=%s emails=%v template=%q — SENT OK",
 		transitionName, incident.IncidentNumber, emails, config.TemplateCode)
+	if sendsReportLink {
+		if err := e.incidentRepo.UpdateFields(ctx, incident.ID, map[string]interface{}{"report_link_email_sent_at": time.Now()}); err != nil {
+			log.Printf("[EMAIL-ACTION] incident=%s — failed to record report link email sent: %v", incident.IncidentNumber, err)
+		}
+	}
 	return nil
 }
 
@@ -261,9 +277,9 @@ func (e *actionExecutor) executeEmail(ctx context.Context, action *models.Transi
 type SmsConfig struct {
 	Recipients      []string `json:"recipients"`              // "assignee", "reporter", "creator", "caller"
 	CustomPhones    []string `json:"custom_phones"`           // explicit phone numbers
-	TemplateCode    string   `json:"template_code,omitempty"` // notification template code — overrides message_template when set
-	MessageTemplate string   `json:"message_template"`
-	Language        string   `json:"language,omitempty"` // "ar" or "en"; defaults to "ar" when empty
+	MessageTemplate string   `json:"message_template"`        // free-text message with {{placeholders}} (used when no template_code)
+	TemplateCode    string   `json:"template_code,omitempty"` // optional: notification template code
+	Language        string   `json:"language,omitempty"`      // "ar" or "en"; defaults to "ar" when empty
 }
 
 // hasCallerRecipient reports whether this SMS action targets the "caller" recipient.
@@ -289,7 +305,7 @@ func (e *actionExecutor) executeSms(ctx context.Context, action *models.Transiti
 	}
 
 	if e.notificationService == nil {
-		log.Printf("[SMS-ACTION] NotificationService not available; skipping action %q", action.Name)
+		log.Printf("[SMS] flow=action: NotificationService not available; skipping action %q", action.Name)
 		return nil
 	}
 
@@ -299,25 +315,25 @@ func (e *actionExecutor) executeSms(ctx context.Context, action *models.Transiti
 	}
 
 	phones := e.resolveRecipientPhones(ctx, incident, config.Recipients, config.CustomPhones)
-	log.Printf("[SMS-ACTION] transition=%q incident=%s recipients_config=%v resolved_phones=%v template=%q",
-		transitionName, incident.IncidentNumber, config.Recipients, phones, config.TemplateCode)
+	log.Printf("[SMS] flow=action: transition=%q incident=%s recipients_config=%v resolved_phones=%v template=%q",
+		transitionName, incident.IncidentNumber, config.Recipients, maskPhones(phones), config.TemplateCode)
 
 	if len(phones) == 0 {
-		log.Printf("[SMS-ACTION] transition=%q incident=%s — no phone recipients resolved, skipping",
+		log.Printf("[SMS] flow=action: transition=%q incident=%s — no phone recipients resolved, skipping",
 			transitionName, incident.IncidentNumber)
 		return nil
 	}
 
 	vars := BuildIncidentVariables(incident, transition, performedBy)
 
-	var templateCode *string
-	var message string
-
-	if config.TemplateCode != "" {
-		templateCode = &config.TemplateCode
-	} else {
-		message = e.replacePlaceholders(config.MessageTemplate, incident, transition, performedBy)
+	// The SMS provider only accepts approved templates (free-text is refused by NotificationService).
+	// Skip gracefully with a clear log instead of attempting a send that is guaranteed to fail.
+	if strings.TrimSpace(config.TemplateCode) == "" {
+		log.Printf("[SMS] flow=action: transition=%q incident=%s action=%q recipients=%d — SKIPPED: no template_code configured (free-text SMS is not supported); no SMS sent",
+			transitionName, incident.IncidentNumber, action.Name, len(phones))
+		return nil
 	}
+	templateCode := &config.TemplateCode
 
 	lang := config.Language
 	if lang == "" {
@@ -329,22 +345,35 @@ func (e *actionExecutor) executeSms(ctx context.Context, action *models.Transiti
 		smsSentByID = &performedBy.ID
 	}
 
+	// Report link is sent once per closure per channel.
+	sendsReportLink := e.sendsReportLink(ctx, config.TemplateCode, "sms")
+	if sendsReportLink && incident.ReportLinkSMSSentAt != nil {
+		log.Printf("[SMS] flow=action: transition=%q incident=%s — report link SMS already sent at %s, skipping",
+			transitionName, incident.IncidentNumber, incident.ReportLinkSMSSentAt.Format(time.RFC3339))
+		return nil
+	}
+
 	result, err := e.notificationService.SendNotification(
 		ctx, "sms", templateCode, lang,
 		phones, nil, nil,
-		"", message,
+		"", "",
 		vars, nil, smsSentByID, nil,
 	)
 	if result != nil && result.SentLog != nil && incident != nil {
 		_ = e.notificationService.SetIncidentIDOnLogs(ctx, []uuid.UUID{result.SentLog.ID}, incident.ID)
 	}
 	if err != nil {
-		log.Printf("[SMS-ACTION] transition=%q incident=%s phones=%v template=%q — FAILED: %v",
-			transitionName, incident.IncidentNumber, phones, config.TemplateCode, err)
+		log.Printf("[SMS] flow=action: transition=%q incident=%s phones=%v template=%q — FAILED: %v",
+			transitionName, incident.IncidentNumber, maskPhones(phones), config.TemplateCode, err)
 		return fmt.Errorf("sms send failed: %w", err)
 	}
-	log.Printf("[SMS-ACTION] transition=%q incident=%s phones=%v template=%q — SENT OK",
-		transitionName, incident.IncidentNumber, phones, config.TemplateCode)
+	log.Printf("[SMS] flow=action: transition=%q incident=%s phones=%v template=%q — SENT OK",
+		transitionName, incident.IncidentNumber, maskPhones(phones), config.TemplateCode)
+	if sendsReportLink {
+		if err := e.incidentRepo.UpdateFields(ctx, incident.ID, map[string]interface{}{"report_link_sms_sent_at": time.Now()}); err != nil {
+			log.Printf("[SMS] flow=action: incident=%s — failed to record report link SMS sent: %v", incident.IncidentNumber, err)
+		}
+	}
 	return nil
 }
 
@@ -599,25 +628,24 @@ func (e *actionExecutor) resolveRecipientPhones(ctx context.Context, incident *m
 	return phones
 }
 
-
 // replacePlaceholders replaces template placeholders with actual values
 func (e *actionExecutor) replacePlaceholders(template string, incident *models.Incident, transition *models.WorkflowTransition, performedBy *models.User) string {
 	replacements := map[string]string{
 		"{{incident_number}}": incident.IncidentNumber,
 		"{{incident_title}}":  incident.Title,
 		"{{incident_id}}":     incident.ID.String(),
-		"{{description}}":    incident.Description,
-		"{{record_type}}":    incident.RecordType,
-		"{{source}}":         incident.Source,
-		"{{channel}}":        incident.Channel,
-		"{{reporter_name}}":  incident.ReporterName,
-		"{{reporter_email}}": incident.ReporterEmail,
-		"{{reporter_phone}}": incident.ReporterPhone,
+		"{{description}}":     incident.Description,
+		"{{record_type}}":     incident.RecordType,
+		"{{source}}":          incident.Source,
+		"{{channel}}":         incident.Channel,
+		"{{reporter_name}}":   incident.ReporterName,
+		"{{reporter_email}}":  incident.ReporterEmail,
+		"{{reporter_phone}}":  incident.ReporterPhone,
 		"{{created_by_name}}": incident.CreatedByName,
-		"{{sla_breached}}":   fmt.Sprintf("%t", incident.SLABreached),
-		"{{address}}":        incident.Address,
-		"{{city}}":           incident.City,
-		"{{country}}":        incident.Country,
+		"{{sla_breached}}":    fmt.Sprintf("%t", incident.SLABreached),
+		"{{address}}":         incident.Address,
+		"{{city}}":            incident.City,
+		"{{country}}":         incident.Country,
 	}
 
 	if incident.DueDate != nil {
@@ -724,4 +752,13 @@ func extractPreviousAssigneeID(history []models.IncidentTransitionHistory) uuid.
 		}
 	}
 	return uuid.Nil
+}
+
+// sendsReportLink reports whether the notification carries the citizen report link: the
+// template's text when a template is used, otherwise the inline texts.
+func (e *actionExecutor) sendsReportLink(ctx context.Context, templateCode, channel string, inlineTexts ...string) bool {
+	if templateCode != "" {
+		return e.notificationService.TemplateUsesReportLink(ctx, templateCode, channel)
+	}
+	return containsReportVar(inlineTexts...)
 }

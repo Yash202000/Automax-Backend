@@ -90,6 +90,10 @@ func NewReportService(
 		"requests":                  reportRepo.ExecuteRequestQuery,
 		"users":                     reportRepo.ExecuteUserQuery,
 		"users_performance":         reportRepo.ExecuteUserPerformanceQuery,
+		"performance_department":    reportRepo.ExecuteDepartmentPerformanceQuery,
+		"performance_closure":       reportRepo.ExecuteClosurePerformanceQuery,
+		"performance_sla":           reportRepo.ExecuteSLAPerformanceQuery,
+		"performance_channel":       reportRepo.ExecuteChannelPerformanceQuery,
 		"workflows":                 reportRepo.ExecuteWorkflowQuery,
 		"departments":               reportRepo.ExecuteDepartmentQuery,
 		"locations":                 reportRepo.ExecuteLocationQuery,
@@ -1301,25 +1305,25 @@ func (s *reportService) buildFilterDisplay(ctx context.Context, filters []models
 		}
 		switch f.Field {
 		case "location_id":
-			ids := toStringSlice(f.Value)
+			ids := leafIDs(ctx, toStringSlice(f.Value), s.locationRepo.IsChild)
 			if len(ids) > 1 {
 				display["1_Location"] = multipleLabel
 				continue
 			}
-			if id, err := uuid.Parse(ids[0]); err == nil {
-				if loc, err := s.locationRepo.FindByID(ctx, id); err == nil && loc != nil {
+			if len(ids) == 1 {
+				if loc, err := s.locationRepo.FindByID(ctx, ids[0]); err == nil && loc != nil {
 					display["1_Location"] = loc.Name
 				}
 			}
 
 		case "classification_id":
-			ids := toStringSlice(f.Value)
+			ids := leafIDs(ctx, toStringSlice(f.Value), s.classificationRepo.IsChild)
 			if len(ids) > 1 {
 				display["2_Classification"] = multipleLabel
 				continue
 			}
-			if id, err := uuid.Parse(ids[0]); err == nil {
-				if cls, err := s.classificationRepo.FindByID(ctx, id); err == nil && cls != nil {
+			if len(ids) == 1 {
+				if cls, err := s.classificationRepo.FindByID(ctx, ids[0]); err == nil && cls != nil {
 					display["2_Classification"] = cls.Name
 				}
 			}
@@ -1369,6 +1373,22 @@ func (s *reportService) buildFilterDisplay(ctx context.Context, filters []models
 	}
 
 	return display
+}
+
+// leafIDs keeps only the valid UUIDs that are leaves (no children); parents and ids
+// that fail the lookup are ignored.
+func leafIDs(ctx context.Context, raw []string, isLeaf func(context.Context, uuid.UUID) (bool, error)) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(raw))
+	for _, r := range raw {
+		id, err := uuid.Parse(r)
+		if err != nil {
+			continue
+		}
+		if leaf, err := isLeaf(ctx, id); err == nil && leaf {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func toStringSlice(v interface{}) []string {
@@ -1841,6 +1861,8 @@ func (s *reportService) GetDataSources(ctx context.Context) []models.DataSourceI
 				{Field: "department_name", Label: "Department", Type: "string", Filterable: true, Sortable: true},
 				{Field: "location_name", Label: "Location", Type: "string", Filterable: true, Sortable: true},
 				{Field: "reporter_email", Label: "Reporter Email", Type: "string", Filterable: true, Sortable: true},
+				{Field: "caller_identity_text", Label: "Caller Identity", Type: "string", Filterable: false, Sortable: false},
+				{Field: "cooperation_status", Label: "Cooperation Status", Type: "string", Filterable: false, Sortable: false},
 				{Field: "assignee_email", Label: "Assignee Email", Type: "string", Filterable: true, Sortable: true},
 				{Field: "sla_breached", Label: "SLA Breached", Type: "boolean", Filterable: true, Sortable: true},
 				{Field: "created_at", Label: "Created At", Type: "date", Filterable: true, Sortable: true},
@@ -2007,6 +2029,79 @@ func (s *reportService) GetDataSources(ctx context.Context) []models.DataSourceI
 				{Field: "parent_department_name", Label: "Parent Department", Type: "string", Filterable: false, Sortable: true},
 				{Field: "status_name", Label: "Status", Type: "string", Filterable: false, Sortable: true},
 				{Field: "incident_count", Label: "No. of Incidents", Type: "number", Filterable: false, Sortable: true},
+			},
+		},
+		{
+			Name:  "performance_department",
+			Label: "Department Performance",
+			Fields: []models.DataSourceField{
+				{Field: "department_name", Label: "Department", Type: "string", Filterable: false, Sortable: true},
+				{Field: "total", Label: "Total Incidents", Type: "number", Filterable: false, Sortable: true},
+				{Field: "closed", Label: "Closed", Type: "number", Filterable: false, Sortable: true},
+				{Field: "under_resolution", Label: "Under Resolution", Type: "number", Filterable: false, Sortable: true},
+				{Field: "closed_pct", Label: "Closed %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "satisfaction_pct", Label: "Satisfaction %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "sla_breach_count", Label: "No. SLA Breach", Type: "number", Filterable: false, Sortable: true},
+				{Field: "sla_breach_pct", Label: "SLA Breach %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "speed_pct", Label: "Speed of Performance %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "department_id", Label: "Department", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "classification_id", Label: "Classification", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "location_id", Label: "Location", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "channel", Label: "Channel", Type: "string", Filterable: true, Sortable: false},
+				{Field: "created_at", Label: "Created At", Type: "date", Filterable: true, Sortable: false},
+			},
+		},
+		{
+			Name:  "performance_closure",
+			Label: "Closure & Reopen Performance",
+			Fields: []models.DataSourceField{
+				{Field: "department_name", Label: "Department", Type: "string", Filterable: false, Sortable: true},
+				{Field: "total", Label: "Total", Type: "number", Filterable: false, Sortable: true},
+				{Field: "closed", Label: "Closed", Type: "number", Filterable: false, Sortable: true},
+				{Field: "reopened_count", Label: "No. Reopened", Type: "number", Filterable: false, Sortable: true},
+				{Field: "reopened_pct", Label: "Reopened %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "converted_count", Label: "No. Converted to Request", Type: "number", Filterable: false, Sortable: true},
+				{Field: "converted_pct", Label: "Converted to Request %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "not_belong_count", Label: "No. Not Belong", Type: "number", Filterable: false, Sortable: true},
+				{Field: "not_belong_pct", Label: "Not Belong %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "missing_info_count", Label: "No. Missing Information", Type: "number", Filterable: false, Sortable: true},
+				{Field: "missing_info_pct", Label: "Missing Information %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "department_id", Label: "Department", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "classification_id", Label: "Classification", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "location_id", Label: "Location", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "channel", Label: "Channel", Type: "string", Filterable: true, Sortable: false},
+				{Field: "created_at", Label: "Created At", Type: "date", Filterable: true, Sortable: false},
+			},
+		},
+		{
+			Name:  "performance_sla",
+			Label: "Speed of Performance (SLA)",
+			Fields: []models.DataSourceField{
+				{Field: "department_name", Label: "Department", Type: "string", Filterable: false, Sortable: true},
+				{Field: "total_closed", Label: "Total Closed", Type: "number", Filterable: false, Sortable: true},
+				{Field: "closed_within_sla", Label: "Closed Within SLA", Type: "number", Filterable: false, Sortable: true},
+				{Field: "sla_breach_count", Label: "SLA Breach No.", Type: "number", Filterable: false, Sortable: true},
+				{Field: "speed_pct", Label: "Performance % (SLA)", Type: "number", Filterable: false, Sortable: true},
+				{Field: "sla_breach_pct", Label: "Breach %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "department_id", Label: "Department", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "classification_id", Label: "Classification", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "location_id", Label: "Location", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "channel", Label: "Channel", Type: "string", Filterable: true, Sortable: false},
+				{Field: "created_at", Label: "Created At", Type: "date", Filterable: true, Sortable: false},
+			},
+		},
+		{
+			Name:  "performance_channel",
+			Label: "Incidents by Channel",
+			Fields: []models.DataSourceField{
+				{Field: "channel", Label: "Channel", Type: "string", Filterable: false, Sortable: true},
+				{Field: "total_incidents", Label: "Total Incidents", Type: "number", Filterable: false, Sortable: true},
+				{Field: "incidents_pct", Label: "Incidents %", Type: "number", Filterable: false, Sortable: true},
+				{Field: "department_id", Label: "Department", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "classification_id", Label: "Classification", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "location_id", Label: "Location", Type: "uuid", Filterable: true, Sortable: false},
+				{Field: "channel", Label: "Channel", Type: "string", Filterable: true, Sortable: false},
+				{Field: "created_at", Label: "Created At", Type: "date", Filterable: true, Sortable: false},
 			},
 		},
 		{

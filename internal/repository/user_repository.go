@@ -62,6 +62,7 @@ type UserRepository interface {
 	IsUserOnline(ctx context.Context, userID uuid.UUID) (bool, error)
 	ExistsByPhone(ctx context.Context, phone string, excludeUserID uuid.UUID) (bool, error)
 	ExistsByNationalID(ctx context.Context, nationalID string) (bool, error)
+	FindByNationalID(ctx context.Context, nationalID string) (*models.User, error)
 	FindByNationalIDForLogin(ctx context.Context, nationalID string) (*models.User, error)
 	ExistsByPhoneAndName(ctx context.Context, phone string, name ...string) (bool, error)
 	CountAssignedIncidents(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -238,6 +239,7 @@ func (r *userRepository) Update(ctx context.Context, user *models.User) error {
 		"middle_name":                    user.MiddleName,
 		"last_name":                      user.LastName,
 		"phone":                          user.Phone,
+		"alternate_mobile":               user.AlternateMobile,
 		"password":                       user.Password,
 		"mobile_verified":                user.MobileVerified,
 		"is_active":                      user.IsActive,
@@ -248,6 +250,8 @@ func (r *userRepository) Update(ctx context.Context, user *models.User) error {
 		"dept_manager_location_id":       user.DeptManagerLocationID,
 		"bypass_login_totp":              user.BypassLoginTotp,
 		"enable_login_totp":              user.EnableLoginTotp,
+		"is_ad_user":                     user.IsADUser,
+		"national_id":                    user.NationalID,
 	}).Error
 }
 
@@ -295,8 +299,8 @@ func (r *userRepository) List(ctx context.Context, page, limit int, search, phon
 		phoneLike := strings.TrimLeft(strings.TrimPrefix(search, "+"), "0")
 		if phoneLike != "" {
 			base = base.Where(
-				"LOWER(users.username) LIKE ? OR LOWER(users.email) LIKE ? OR LOWER(users.first_name) LIKE ? OR LOWER(users.last_name) LIKE ? OR users.phone LIKE ?",
-				like, like, like, like, "%"+phoneLike+"%",
+				"LOWER(users.username) LIKE ? OR LOWER(users.email) LIKE ? OR LOWER(users.first_name) LIKE ? OR LOWER(users.last_name) LIKE ? OR users.phone LIKE ? OR users.alternate_mobile LIKE ?",
+				like, like, like, like, "%"+phoneLike+"%", "%"+phoneLike+"%",
 			)
 		} else {
 			base = base.Where(
@@ -986,6 +990,15 @@ func (r *userRepository) ExistsByNationalID(ctx context.Context, nationalID stri
 	var count int64
 	err := r.db.WithContext(ctx).Model(&models.User{}).Where("national_id = ?", nationalID).Count(&count).Error
 	return count > 0, err
+}
+
+// FindByNationalID returns the user with this national ID, or gorm.ErrRecordNotFound.
+func (r *userRepository) FindByNationalID(ctx context.Context, nationalID string) (*models.User, error) {
+	var user models.User
+	if err := r.db.WithContext(ctx).First(&user, "national_id = ?", nationalID).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
 }
 
 // CountAssignedIncidents returns how many live (non-deleted) incidents the user is

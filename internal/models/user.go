@@ -18,16 +18,22 @@ const (
 )
 
 type User struct {
-	ID                          uuid.UUID        `gorm:"type:uuid;primary_key" json:"id"`
-	NationalID                  string           `gorm:"not null;default:''" json:"national_id"`
-	Email                       string           `gorm:"uniqueIndex;not null" json:"email"`
-	Username                    string           `gorm:"uniqueIndex;not null" json:"username"`
-	Password                    string           `gorm:"not null" json:"-"`
-	FirstName                   string           `gorm:"size:100" json:"first_name"`
-	MiddleName                  string           `gorm:"size:100" json:"middle_name"`
-	LastName                    string           `gorm:"size:100" json:"last_name"`
-	Phone                       string           `gorm:"size:20" json:"phone"`
-	MobileVerified              bool             `gorm:"default:false" json:"mobile_verified"`
+	ID              uuid.UUID `gorm:"type:uuid;primary_key" json:"id"`
+	NationalID      string    `gorm:"not null;default:''" json:"national_id"`
+	Email           string    `gorm:"uniqueIndex;not null" json:"email"`
+	Username        string    `gorm:"uniqueIndex;not null" json:"username"`
+	Password        string    `gorm:"not null" json:"-"`
+	FirstName       string    `gorm:"size:100" json:"first_name"`
+	MiddleName      string    `gorm:"size:100" json:"middle_name"`
+	LastName        string    `gorm:"size:100" json:"last_name"`
+	Phone           string    `gorm:"size:20" json:"phone"`
+	AlternateMobile string    `gorm:"size:50;index" json:"alternate_mobile"`
+	MobileVerified  bool      `gorm:"default:false" json:"mobile_verified"`
+	// Reporter details filled by Nazaha; empty for other clients.
+	NationalityID               *uuid.UUID       `gorm:"type:uuid;index" json:"nationality_id"`
+	Nationality                 *LookupValue     `gorm:"foreignKey:NationalityID" json:"nationality,omitempty"`
+	Gender                      string           `gorm:"size:10;not null;default:''" json:"gender"`
+	Address                     string           `gorm:"size:500;not null;default:''" json:"address"`
 	Avatar                      string           `gorm:"size:500" json:"avatar"`
 	DepartmentID                *uuid.UUID       `gorm:"type:uuid;index" json:"department_id"`
 	Department                  *Department      `gorm:"foreignKey:DepartmentID" json:"department,omitempty"`
@@ -106,6 +112,25 @@ func (u *User) HasRole(roleCode string) bool {
 	return false
 }
 
+// IsCitizenOnly is true when every active role the user holds is the citizen role.
+// A user who also holds any other role (admin, agent, ...) is not citizen-only.
+func (u *User) IsCitizenOnly(citizenCode string) bool {
+	if u.IsSuperAdmin {
+		return false
+	}
+	citizen := false
+	for _, role := range u.Roles {
+		if !role.IsActive {
+			continue
+		}
+		if role.Code != citizenCode {
+			return false
+		}
+		citizen = true
+	}
+	return citizen
+}
+
 // IsDepartmentManager checks if the user has any role with is_department_manager = true
 func (u *User) IsDepartmentManager() bool {
 	if u.IsSuperAdmin {
@@ -177,13 +202,18 @@ func (u *User) GetPermissions() []string {
 }
 
 type UserRegisterRequest struct {
-	Email             string      `json:"email" validate:"required,email"`
-	Username          string      `json:"username" validate:"required,min=3,max=50"`
-	Password          string      `json:"password" validate:"required,min=6"`
+	Email    string `json:"email" validate:"required,email"`
+	Username string `json:"username" validate:"required,min=3,max=50"`
+	Password string `json:"password" validate:"required_unless=IsADUser true,omitempty,min=6"`
+	IsADUser bool   `json:"is_ad_user"` // signs in through Active Directory; no password stored
+	// NationalID lets the user sign in with Nafath (10 digits, 1… citizen /
+	// 2… Iqama). Empty = no Nafath login. Only accepted while Nafath is enabled.
+	NationalID        string      `json:"national_id"`
 	FirstName         string      `json:"first_name" validate:"max=100"`
 	MiddleName        string      `json:"middle_name" validate:"max=100"`
 	LastName          string      `json:"last_name" validate:"max=100"`
 	Phone             string      `json:"phone" validate:"omitempty,mobile,max=20"`
+	AlternateMobile   string      `json:"alternate_mobile" validate:"omitempty,mobile,max=20"`
 	Extension         string      `json:"extension" validate:"max=20"`
 	DepartmentID      *uuid.UUID  `json:"department_id"`
 	LocationID        *uuid.UUID  `json:"location_id"`
@@ -325,6 +355,7 @@ type UserUpdateRequest struct {
 	LastName                    string      `json:"last_name" validate:"max=100"`
 	Username                    string      `json:"username" validate:"omitempty,min=3,max=50"`
 	Phone                       string      `json:"phone" validate:"omitempty,mobile,max=20"`
+	AlternateMobile             string      `json:"alternate_mobile" validate:"omitempty,mobile,max=20"`
 	MobileVerified              *bool       `json:"mobile_verified"`
 	Extension                   *string     `json:"extension" validate:"omitempty,max=20"`
 	DepartmentID                *uuid.UUID  `json:"department_id"`
@@ -339,17 +370,26 @@ type UserUpdateRequest struct {
 	DeptManagerLocationID       *uuid.UUID  `json:"dept_manager_location_id"`
 	BypassLoginTotp             *bool       `json:"bypass_login_totp"`
 	EnableLoginTotp             *bool       `json:"enable_login_totp"`
+	ContactCenter               *bool       `json:"contact_center"`
+	IsADUser                    *bool       `json:"is_ad_user"`
+	// NationalID: nil = unchanged, "" = remove (no Nafath login).
+	NationalID *string `json:"national_id"`
 }
 
 type UserResponse struct {
 	ID                          uuid.UUID                `json:"id"`
 	NationalID                  string                   `json:"national_id"`
+	NationalityID               *uuid.UUID               `json:"nationality_id,omitempty"`
+	Nationality                 *LookupValueResponse     `json:"nationality,omitempty"`
+	Gender                      string                   `json:"gender,omitempty"`
+	Address                     string                   `json:"address,omitempty"`
 	Email                       string                   `json:"email"`
 	Username                    string                   `json:"username"`
 	FirstName                   string                   `json:"first_name"`
 	MiddleName                  string                   `json:"middle_name"`
 	LastName                    string                   `json:"last_name"`
 	Phone                       string                   `json:"phone"`
+	AlternateMobile             string                   `json:"alternate_mobile"`
 	MobileVerified              bool                     `json:"mobile_verified"`
 	Avatar                      string                   `json:"avatar"`
 	DepartmentID                *uuid.UUID               `json:"department_id"`
@@ -505,12 +545,16 @@ func ToUserResponse(user *User) UserResponse {
 	resp := UserResponse{
 		ID:              user.ID,
 		NationalID:      user.NationalID,
+		NationalityID:   user.NationalityID,
+		Gender:          user.Gender,
+		Address:         user.Address,
 		Email:           user.Email,
 		Username:        user.Username,
 		FirstName:       user.FirstName,
 		MiddleName:      user.MiddleName,
 		LastName:        user.LastName,
 		Phone:           user.Phone,
+		AlternateMobile: user.AlternateMobile,
 		MobileVerified:  user.MobileVerified,
 		Avatar:          user.Avatar,
 		DepartmentID:    user.DepartmentID,
@@ -578,6 +622,11 @@ func ToUserResponse(user *User) UserResponse {
 		for i, role := range user.Roles {
 			resp.Roles[i] = ToRoleResponse(&role)
 		}
+	}
+
+	if user.Nationality != nil {
+		nationality := ToLookupValueResponse(user.Nationality)
+		resp.Nationality = &nationality
 	}
 
 	return resp

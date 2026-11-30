@@ -5,17 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
-)
 
-const (
-	gisTokenURL    = "https://webgis.eamana.gov.sa/arcgisnew/tokens/generateToken"
-	gisIdentifyURL = "https://webgis.eamana.gov.sa/arcgisnew/rest/services/940BaseMap/MapServer/identify"
+	"github.com/automax/backend/pkg/utils"
 )
 
 type GISService interface {
@@ -23,12 +21,14 @@ type GISService interface {
 }
 
 type gisService struct {
-	mu         sync.Mutex
-	token      string
-	tokenExpAt time.Time
-	username   string
-	password   string
-	client     *http.Client
+	mu          sync.Mutex
+	token       string
+	tokenExpAt  time.Time
+	username    string
+	password    string
+	tokenURL    string
+	identifyURL string
+	client      *http.Client
 }
 
 type gisTokenResponse struct {
@@ -41,14 +41,30 @@ type gisTokenResponse struct {
 }
 
 func NewGISService() GISService {
+	tokenURL := os.Getenv("GIS_TOKEN_URL")
+	if tokenURL == "" {
+		log.Printf("[GISService] WARNING: GIS_TOKEN_URL not set in environment — GIS token requests will fail")
+	}
+
+	identifyURL := os.Getenv("GIS_IDENTIFY_URL")
+	if identifyURL == "" {
+		log.Printf("[GISService] WARNING: GIS_IDENTIFY_URL not set in environment — GIS identify requests will fail")
+	}
+
 	return &gisService{
-		username: os.Getenv("GIS_USERNAME"),
-		password: os.Getenv("GIS_PASSWORD"),
-		client:   &http.Client{Timeout: 30 * time.Second},
+		username:    os.Getenv("GIS_USERNAME"),
+		password:    os.Getenv("GIS_PASSWORD"),
+		tokenURL:    tokenURL,
+		identifyURL: identifyURL,
+		client:      &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
 func (s *gisService) fetchToken(ctx context.Context) (string, error) {
+	if s.tokenURL == "" {
+		return "", fmt.Errorf("GIS_TOKEN_URL not configured")
+	}
+
 	form := url.Values{}
 	form.Set("username", s.username)
 	form.Set("password", s.password)
@@ -59,14 +75,17 @@ func (s *gisService) fetchToken(ctx context.Context) (string, error) {
 	form.Set("encrypted", "false")
 	form.Set("f", "json")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gisTokenURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
+	log.Printf("[GIS-API] token request POST %s body=%s", s.tokenURL, utils.SanitizeErrorText(form.Encode()))
+	start := time.Now()
 	resp, err := s.client.Do(req)
 	if err != nil {
+		log.Printf("[GIS-API] token request FAILED POST %s after %s: %v", s.tokenURL, time.Since(start), utils.SanitizeErrorText(err.Error()))
 		return "", fmt.Errorf("token request failed: %w", err)
 	}
 	defer resp.Body.Close()
@@ -75,6 +94,7 @@ func (s *gisService) fetchToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	log.Printf("[GIS-API] token response POST %s status=%d in %s body=%s", s.tokenURL, resp.StatusCode, time.Since(start), utils.SanitizeErrorText(string(body)))
 
 	var tr gisTokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
@@ -104,6 +124,10 @@ var gisMockResponse = json.RawMessage(`{"results":[{"layerId":0,"layerName":"Mun
 func (s *gisService) Identify(ctx context.Context, x, y float64) (json.RawMessage, error) {
 	if strings.TrimSpace(s.username) == "" || strings.TrimSpace(s.password) == "" {
 		return gisMockResponse, nil
+	}
+
+	if s.identifyURL == "" {
+		return nil, fmt.Errorf("GIS_IDENTIFY_URL not configured")
 	}
 
 	token, err := s.getToken(ctx)
@@ -142,15 +166,18 @@ func (s *gisService) Identify(ctx context.Context, x, y float64) (json.RawMessag
 	form.Set("f", "pjson")
 	form.Set("token", token)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gisIdentifyURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.identifyURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
+	log.Printf("[GIS-API] identify request POST %s body=%s", s.identifyURL, utils.SanitizeErrorText(form.Encode()))
+	start := time.Now()
 	resp, err := s.client.Do(req)
 	if err != nil {
+		log.Printf("[GIS-API] identify request FAILED POST %s after %s: %v", s.identifyURL, time.Since(start), utils.SanitizeErrorText(err.Error()))
 		return nil, fmt.Errorf("GIS identify failed: %w", err)
 	}
 	defer resp.Body.Close()
@@ -159,6 +186,7 @@ func (s *gisService) Identify(ctx context.Context, x, y float64) (json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	log.Printf("[GIS-API] identify response POST %s status=%d in %s body=%s", s.identifyURL, resp.StatusCode, time.Since(start), utils.SanitizeErrorText(string(body)))
 
 	return json.RawMessage(body), nil
 }

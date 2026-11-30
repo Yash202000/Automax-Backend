@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/automax/backend/internal/config"
 	"github.com/automax/backend/internal/models"
 	"github.com/automax/backend/pkg/utils"
 	"github.com/google/uuid"
@@ -24,9 +26,21 @@ type IncidentRepository interface {
 	FindByID(ctx context.Context, id uuid.UUID) (*models.Incident, error)
 	FindByIDWithRelations(ctx context.Context, id uuid.UUID) (*models.Incident, error)
 	FindByIncidentNumber(ctx context.Context, number string) (*models.Incident, error)
+
+	// Nazaha (see incident_nazaha_repository.go)
+	ListByCallerNumber(ctx context.Context, callerNumber string) ([]models.CallerPreviousReport, error)
+	CreatePreviousReportLinks(ctx context.Context, incidentID uuid.UUID, previousIDs []uuid.UUID) error
+	LoadNazahaRelations(ctx context.Context, incident *models.Incident) error
+	ListPreviousReports(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentRef, error)
+	ReplacePreviousReportLinks(ctx context.Context, incidentID uuid.UUID, previousIDs []uuid.UUID) error
+	MatchReporterName(ctx context.Context, ids []uuid.UUID, search string) (map[uuid.UUID]bool, error)
 	FindByIDs(ctx context.Context, ids []uuid.UUID) ([]models.Incident, error)
+	// FindRecurrences returns, per incident ID, the latest earlier incident with the same
+	// classification and record type within radiusMeters; Count is the total number of such earlier incidents.
+	FindRecurrences(ctx context.Context, ids []uuid.UUID, radiusMeters float64) (map[uuid.UUID]RecurrenceInfo, error)
 	List(ctx context.Context, filter *models.IncidentFilter) ([]models.Incident, int64, error)
 	ListMapMarkers(ctx context.Context, filter *models.IncidentFilter, maxMarkers int) ([]models.IncidentMapMarker, int64, error)
+	ListSummaries(ctx context.Context, filter *models.IncidentFilter) ([]models.IncidentSummary, int64, error)
 	Update(ctx context.Context, incident *models.Incident) error
 	UpdateFields(ctx context.Context, id uuid.UUID, updates map[string]interface{}) error
 	UpdateFieldsWithVersion(ctx context.Context, id uuid.UUID, updates map[string]interface{}, expectedVersion int) error
@@ -54,6 +68,7 @@ type IncidentRepository interface {
 	ListComments(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentComment, error)
 	UpdateComment(ctx context.Context, comment *models.IncidentComment) error
 	DeleteComment(ctx context.Context, id uuid.UUID) error
+	GetCommentCounts(ctx context.Context, incidentIDs []uuid.UUID) (map[uuid.UUID]int, error)
 
 	// Attachments
 	CreateAttachment(ctx context.Context, attachment *models.IncidentAttachment) error
@@ -61,6 +76,10 @@ type IncidentRepository interface {
 	ListAttachments(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentAttachment, error)
 	DeleteAttachment(ctx context.Context, id uuid.UUID) error
 	LinkAttachmentsToTransition(ctx context.Context, attachmentIDs []uuid.UUID, transitionHistoryID uuid.UUID) error
+	// FindLatestTransitionAttachments returns the attachments uploaded on the most
+	// recent transition of the incident that had any, or none if no transition did.
+	FindLatestTransitionAttachments(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentAttachment, error)
+	GetAttachmentCounts(ctx context.Context, incidentIDs []uuid.UUID) (map[uuid.UUID]int, error)
 
 	// Assignment
 	AssignIncident(ctx context.Context, incidentID, assigneeID uuid.UUID) error
@@ -97,6 +116,7 @@ type IncidentRepository interface {
 	ListAllFeedback(ctx context.Context) ([]models.IncidentFeedback, error)
 	LinkFeedbackToTransition(ctx context.Context, feedbackID uuid.UUID, transitionHistoryID uuid.UUID) error
 	HasWhatsAppFeedback(ctx context.Context, incidentID uuid.UUID) (bool, error)
+	GetFeedbackCounts(ctx context.Context, incidentIDs []uuid.UUID) (map[uuid.UUID]int, error)
 
 	// Notifications
 	CreateNotification(ctx context.Context, notification *models.NotificationLog) error
@@ -114,14 +134,17 @@ type IncidentRepository interface {
 	GetReportTransitions(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentReportTransition, error)
 	GetReportAttachments(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentReportAttachment, error)
 	GetReportRevisions(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentReportRevision, error)
+	GetReportStateNameMap(ctx context.Context) (map[string]string, error)
+	GetReportHierarchyPathAr(ctx context.Context, table string, id uuid.UUID) (string, error)
 }
 
 type incidentRepository struct {
-	db *gorm.DB
+	db  *gorm.DB
+	cfg *config.Config
 }
 
-func NewIncidentRepository(db *gorm.DB) IncidentRepository {
-	return &incidentRepository{db: db}
+func NewIncidentRepository(db *gorm.DB, cfg *config.Config) IncidentRepository {
+	return &incidentRepository{db: db, cfg: cfg}
 }
 
 // Incident CRUD
@@ -228,6 +251,44 @@ func normalizeStateCodes(in []string) []string {
 	return out
 }
 
+// mergedPriorities combines the singular Priority filter with the multi-value Priorities
+// filter (deduplicated), so a request using either shape matches the same way.
+func mergedPriorities(f *models.IncidentFilter) []int {
+	out := make([]int, 0, len(f.Priorities)+1)
+	seen := map[int]bool{}
+	if f.Priority != nil {
+		out = append(out, *f.Priority)
+		seen[*f.Priority] = true
+	}
+	for _, p := range f.Priorities {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// mergedSources combines the singular Source filter with the multi-value Sources filter,
+// trimmed, lower-cased and deduplicated, dropping blanks.
+func mergedSources(f *models.IncidentFilter) []string {
+	in := make([]string, 0, len(f.Sources)+1)
+	if f.Source != nil {
+		in = append(in, *f.Source)
+	}
+	in = append(in, f.Sources...)
+	out := normalizeStateCodes(in)
+	seen := map[string]bool{}
+	uniq := out[:0]
+	for _, v := range out {
+		if !seen[v] {
+			seen[v] = true
+			uniq = append(uniq, v)
+		}
+	}
+	return uniq
+}
+
 // reporterPhoneVariants returns every shape a phone number may have been stored
 // in, so a caller-supplied value matches regardless of the channel that captured
 // it: bare, with a country code, with the national trunk zero, and the historic
@@ -270,16 +331,19 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 	if codes := normalizeStateCodes(filter.CurrentStateCode); len(codes) != 0 {
 		query = query.Where(stateCodeSubquery, codes)
 	}
+	if filter.ExcludeClosed != nil && *filter.ExcludeClosed {
+		query = query.Where("incidents.current_state_id NOT IN (SELECT id FROM workflow_states WHERE state_type = 'terminal')")
+	}
 	if len(filter.ClassificationID) != 0 {
 		query = query.Where("classification_id IN ?", filter.ClassificationID)
 	}
-	if filter.Priority != nil {
+	if priorities := mergedPriorities(filter); len(priorities) != 0 {
 		query = query.Where(`incidents.id IN (
 			SELECT ilv.incident_id FROM incident_lookup_values ilv
 			INNER JOIN lookup_values lv ON lv.id = ilv.lookup_value_id
 			INNER JOIN lookup_categories lc ON lc.id = lv.category_id
-			WHERE lc.code = 'PRIORITY' AND lv.sort_order = ?
-		)`, *filter.Priority)
+			WHERE lc.code = 'PRIORITY' AND lv.sort_order IN ?
+		)`, priorities)
 	}
 	if len(filter.AssigneeID) != 0 {
 		if len(filter.AssigneeID) == 1 {
@@ -287,15 +351,15 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 			query = query.Where("incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)", filter.AssigneeID[0], filter.AssigneeID[0])
 		} else {
 			// Multiple assignees
-			query = query.Where("assignee_id IN ? ", filter.AssigneeID)
+			query = query.Where("incidents.assignee_id IN ? ", filter.AssigneeID)
 		}
 	}
 	if len(filter.DepartmentID) != 0 {
 		if filter.IncludeUnassignedDepartment {
-			query = query.Where("department_id IN ? OR (department_id IS NULL AND current_state_id IN (SELECT id FROM workflow_states WHERE state_type = 'initial') AND (assignee_id = ? OR reporter_id = ? OR id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
-				filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID)
+			query = query.Where("incidents.department_id IN ? OR (incidents.department_id IS NULL AND incidents.current_state_id IN (SELECT id FROM workflow_states WHERE state_type IN ('initial','terminal')) AND (incidents.assignee_id = ? OR incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
+				filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID, filter.UserID)
 		} else {
-			query = query.Where("department_id IN ?", filter.DepartmentID)
+			query = query.Where("incidents.department_id IN ?", filter.DepartmentID)
 		}
 	}
 	// fix bleow filter for location and reporter to handle multiple values
@@ -303,20 +367,23 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 	if len(filter.LocationID) != 0 {
 		query = query.Where("location_id IN ?", filter.LocationID)
 	}
+	if filter.ExcludeIncidentID != nil {
+		query = query.Where("incidents.id != ?", *filter.ExcludeIncidentID)
+	}
 	if len(filter.ReporterID) != 0 {
-		query = query.Where("reporter_id IN ?", filter.ReporterID)
+		query = query.Where("incidents.reporter_id IN ? OR incidents.created_by_id IN ?", filter.ReporterID, filter.ReporterID)
 	}
 	if filter.MyRecord != nil {
 		if len(filter.UserRoleIDs) > 0 {
 			// Expand to include incidents in states where the user's role has viewable access
 			query = query.Where(
-				`incidents.reporter_id = ? OR incidents.assignee_id = ?
+				`incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.assignee_id = ?
 				OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)
 				OR incidents.current_state_id IN (SELECT workflow_state_id FROM state_viewable_roles WHERE role_id IN ?)`,
-				filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.UserRoleIDs,
+				filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.UserRoleIDs,
 			)
 		} else {
-			query = query.Where("incidents.reporter_id = ? OR incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)", filter.MyRecord, filter.MyRecord, filter.MyRecord)
+			query = query.Where("incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)", filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.MyRecord)
 		}
 	}
 
@@ -325,8 +392,8 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 		phone = strings.TrimLeft(phone, "0")
 		if phone != "" {
 			phonePattern := "%" + phone + "%"
-			query = query.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ?)",
-				phonePattern, phonePattern)
+			query = query.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ? OR alternate_mobile ILIKE ?)",
+				phonePattern, phonePattern, phonePattern)
 		}
 	}
 	// this to avoid EPM Citizen Portal security boundary
@@ -340,13 +407,16 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 		phone = strings.TrimLeft(phone, "0")
 		if phone != "" {
 			phonePattern := "%" + phone + "%"
-			query = query.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ?)",
-				phonePattern, phonePattern)
+			query = query.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ? OR alternate_mobile ILIKE ?)",
+				phonePattern, phonePattern, phonePattern)
 		}
 	}
 
 	if filter.CallerIdentity != "" {
 		query = query.Where("caller_identity = ?", filter.CallerIdentity)
+	}
+	if filter.CooperationStatus != "" {
+		query = query.Where("cooperation_status = ?", filter.CooperationStatus)
 	}
 	if filter.SLABreached != nil {
 		query = query.Where("sla_breached = ?", *filter.SLABreached)
@@ -360,8 +430,8 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 	if filter.Channel != nil && *filter.Channel != "" {
 		query = query.Where("channel = ?", *filter.Channel)
 	}
-	if filter.Source != nil && *filter.Source != "" {
-		query = query.Where("LOWER(source) = LOWER(?)", *filter.Source)
+	if sources := mergedSources(filter); len(sources) != 0 {
+		query = query.Where("LOWER(source) IN ?", sources)
 	}
 	if filter.SourceIncidentID != nil && *filter.SourceIncidentID != "" {
 		query = query.Where("source_incident_id = ?", *filter.SourceIncidentID)
@@ -379,9 +449,22 @@ func (r *incidentRepository) applyIncidentFilters(ctx context.Context, query *go
 	if filter.EndDate != nil {
 		query = query.Where("incidents.created_at <= ?", *filter.EndDate)
 	}
+	if filter.ExactRecordType != nil {
+		query = query.Where("incidents.record_type = ?", *filter.ExactRecordType)
+	}
+	if filter.CreatedBefore != nil {
+		query = query.Where("incidents.created_at < ?", *filter.CreatedBefore)
+	}
 	if filter.Search != "" {
 		searchPattern := "%" + filter.Search + "%"
-		query = query.Where("incidents.incident_number ILIKE ? OR incidents.title ILIKE ? OR incidents.description ILIKE ?", searchPattern, searchPattern, searchPattern)
+		if r.cfg != nil && r.cfg.IsNazaha() {
+			// Nazaha: also find incidents by the reporter's name.
+			query = query.Where(r.db.
+				Where("incidents.incident_number ILIKE ? OR incidents.title ILIKE ? OR incidents.description ILIKE ?", searchPattern, searchPattern, searchPattern).
+				Or(reporterNameCondition(filter.Search)))
+		} else {
+			query = query.Where("incidents.incident_number ILIKE ? OR incidents.title ILIKE ? OR incidents.description ILIKE ?", searchPattern, searchPattern, searchPattern)
+		}
 	}
 	if filter.TaskID != "" {
 		query = query.Where("NULLIF(custom_fields, '')::jsonb -> 'lookup:TASK ID' ->> 'value' ILIKE ?", "%"+filter.TaskID+"%")
@@ -430,8 +513,9 @@ func (r *incidentRepository) List(ctx context.Context, filter *models.IncidentFi
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	log.Printf("[List] total=%d classification_id=%v location_id=%v my_record=%v record_type=%v user_role_ids=%v",
-		total, filter.ClassificationID, filter.LocationID, filter.MyRecord, filter.RecordType, filter.UserRoleIDs)
+	// log.Printf("[List] total=%d classification_id=%v location_id=%v my_record=%v record_type=%v user_role_ids=%v",
+	// total, filter.ClassificationID, filter.LocationID, filter.MyRecord, filter.RecordType, filter.UserRoleIDs)
+
 	// Apply pagination
 	if filter.Page < 1 {
 		filter.Page = 1
@@ -500,6 +584,80 @@ func (r *incidentRepository) ListMapMarkers(ctx context.Context, filter *models.
 	}
 
 	return markers, total, nil
+}
+
+// ListSummaries returns minimal per-incident fields (id/number/coords/
+// classification name/location name/status/created_at) for lightweight
+// lookups — no Preloads, plus LEFT JOINs for classification/location names
+// since both are nullable FKs on Incident (workflow_states is a plain JOIN,
+// same as ListMapMarkers, since current_state_id is non-nullable). Paginated
+// via filter.Page/filter.Limit, same defaulting as List.
+func (r *incidentRepository) ListSummaries(ctx context.Context, filter *models.IncidentFilter) ([]models.IncidentSummary, int64, error) {
+	var total int64
+
+	base := r.applyIncidentFilters(ctx, r.db.WithContext(ctx).Model(&models.Incident{}), filter)
+
+	if filter.CenterLatitude != nil && filter.CenterLongitude != nil && filter.RadiusMeters != nil {
+		if r.cfg.Geo.PostGISEnabled {
+			base = base.Where(
+				`incidents.latitude IS NOT NULL AND incidents.longitude IS NOT NULL AND
+				ST_DWithin(
+					ST_MakePoint(incidents.longitude, incidents.latitude)::geography,
+					ST_MakePoint(?, ?)::geography,
+					?
+				)`,
+				*filter.CenterLongitude, *filter.CenterLatitude, *filter.RadiusMeters)
+		} else {
+			// Standard haversine formula (Earth radius 6,371,000m, matching
+			// utils.CalculateDistance's constant), inlined so it needs no extension.
+			base = base.Where(`incidents.latitude IS NOT NULL AND incidents.longitude IS NOT NULL AND
+				6371000 * acos(
+					LEAST(1, GREATEST(-1,
+						cos(radians(?)) * cos(radians(incidents.latitude)) *
+						cos(radians(incidents.longitude) - radians(?)) +
+						sin(radians(?)) * sin(radians(incidents.latitude))
+					))
+				) <= ?`,
+				*filter.CenterLatitude, *filter.CenterLongitude, *filter.CenterLatitude, *filter.RadiusMeters)
+		}
+	}
+
+	if err := base.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	if filter.Page < 1 {
+		filter.Page = 1
+	}
+	if filter.Limit < 1 || filter.Limit > 100 {
+		filter.Limit = 20
+	}
+	offset := (filter.Page - 1) * filter.Limit
+
+	var summaries []models.IncidentSummary
+	err := base.
+		Select(`incidents.id, incidents.incident_number, incidents.latitude, incidents.longitude,
+			COALESCE(classifications.name, '') AS classification_name,
+			COALESCE(classifications.name_ar, '') AS classification_ar,
+			COALESCE(locations.name, '') AS location_name,
+			COALESCE(locations.name_ar, '') AS location_ar,
+			incidents.current_state_id,
+			workflow_states.name AS status,
+			COALESCE(workflow_states.name_ar, '') AS status_ar,
+			workflow_states.color AS status_color,
+			incidents.created_at`).
+		Joins("LEFT JOIN classifications ON classifications.id = incidents.classification_id").
+		Joins("LEFT JOIN locations ON locations.id = incidents.location_id").
+		Joins("JOIN workflow_states ON workflow_states.id = incidents.current_state_id").
+		Order("incidents.created_at DESC").
+		Offset(offset).
+		Limit(filter.Limit).
+		Find(&summaries).Error
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return summaries, total, nil
 }
 
 func (r *incidentRepository) FindByIDWithLast6DigitValidation(
@@ -574,8 +732,11 @@ func (r *incidentRepository) GenerateRequestNumber(ctx context.Context) (string,
 	prefix := fmt.Sprintf("REQ-%d-", year)
 	var maxNumber *string
 	// Unscoped() to include soft-deleted rows in the MAX calculation
+	// Order by length first so legacy short numbers (REQ-2026-0002) don't outrank wider ones
+	// (REQ-2026-000118) in a plain text MAX.
 	err := r.db.WithContext(ctx).Unscoped().Model(&models.Incident{}).
-		Select("MAX(incident_number)").Where("incident_number LIKE ?", prefix+"%").
+		Select("incident_number").Where("incident_number LIKE ?", prefix+"%").
+		Order("length(incident_number) DESC, incident_number DESC").Limit(1).
 		Scan(&maxNumber).Error
 	if err != nil {
 		return "", err
@@ -685,6 +846,31 @@ func (r *incidentRepository) ListComments(ctx context.Context, incidentID uuid.U
 	return comments, err
 }
 
+func (r *incidentRepository) GetCommentCounts(ctx context.Context, incidentIDs []uuid.UUID) (map[uuid.UUID]int, error) {
+	counts := make(map[uuid.UUID]int, len(incidentIDs))
+	if len(incidentIDs) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		IncidentID uuid.UUID `gorm:"column:incident_id"`
+		Count      int       `gorm:"column:count"`
+	}
+	var rows []row
+	if err := r.db.WithContext(ctx).
+		Model(&models.IncidentComment{}).
+		Select("incident_id, COUNT(*) AS count").
+		Where("incident_id IN ?", incidentIDs).
+		Where("NULLIF(BTRIM(content), '') IS NOT NULL").
+		Group("incident_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.IncidentID] = row.Count
+	}
+	return counts, nil
+}
+
 func (r *incidentRepository) UpdateComment(ctx context.Context, comment *models.IncidentComment) error {
 	return r.db.WithContext(ctx).Save(comment).Error
 }
@@ -731,6 +917,51 @@ func (r *incidentRepository) LinkAttachmentsToTransition(ctx context.Context, at
 		Model(&models.IncidentAttachment{}).
 		Where("id IN ?", attachmentIDs).
 		Update("transition_history_id", transitionHistoryID).Error
+}
+
+func (r *incidentRepository) FindLatestTransitionAttachments(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentAttachment, error) {
+	var historyIDs []uuid.UUID
+	err := r.db.WithContext(ctx).
+		Table("incident_attachments AS a").
+		Joins("JOIN incident_transition_histories AS h ON h.id = a.transition_history_id").
+		Where("a.incident_id = ? AND a.deleted_at IS NULL", incidentID).
+		Order("h.transitioned_at DESC").
+		Limit(1).
+		Pluck("a.transition_history_id", &historyIDs).Error
+	if err != nil || len(historyIDs) == 0 {
+		return nil, err
+	}
+
+	var attachments []models.IncidentAttachment
+	err = r.db.WithContext(ctx).
+		Where("incident_id = ? AND transition_history_id = ?", incidentID, historyIDs[0]).
+		Order("created_at ASC").
+		Find(&attachments).Error
+	return attachments, err
+}
+
+func (r *incidentRepository) GetAttachmentCounts(ctx context.Context, incidentIDs []uuid.UUID) (map[uuid.UUID]int, error) {
+	counts := make(map[uuid.UUID]int, len(incidentIDs))
+	if len(incidentIDs) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		IncidentID uuid.UUID `gorm:"column:incident_id"`
+		Count      int       `gorm:"column:count"`
+	}
+	var rows []row
+	if err := r.db.WithContext(ctx).
+		Model(&models.IncidentAttachment{}).
+		Select("incident_id, COUNT(*) AS count").
+		Where("incident_id IN ?", incidentIDs).
+		Group("incident_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.IncidentID] = row.Count
+	}
+	return counts, nil
 }
 
 // Assignment
@@ -852,21 +1083,21 @@ func (r *incidentRepository) GetStats(ctx context.Context, filter *models.Incide
 		}
 
 		if len(filter.WorkflowID) != 0 {
-			baseQuery = baseQuery.Where("workflow_id IN ?", filter.WorkflowID)
+			baseQuery = baseQuery.Where("incidents.workflow_id IN ?", filter.WorkflowID)
 		}
 
 		if len(filter.DepartmentID) != 0 {
 			if filter.IncludeUnassignedDepartment {
-				baseQuery = baseQuery.Where("department_id IN ? OR (department_id IS NULL AND current_state_id IN (SELECT id FROM workflow_states WHERE state_type = 'initial') AND (assignee_id = ? OR reporter_id = ? OR id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
-					filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID)
+				baseQuery = baseQuery.Where("incidents.department_id IN ? OR (incidents.department_id IS NULL AND incidents.current_state_id IN (SELECT id FROM workflow_states WHERE state_type IN ('initial','terminal')) AND (incidents.assignee_id = ? OR incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
+					filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID, filter.UserID)
 			} else {
-				baseQuery = baseQuery.Where("department_id IN ?", filter.DepartmentID)
+				baseQuery = baseQuery.Where("incidents.department_id IN ?", filter.DepartmentID)
 			}
 		}
 
 		if len(filter.AssigneeID) != 0 {
 			baseQuery = baseQuery.Where(
-				"assignee_id IN ? OR id IN (SELECT incident_id FROM incident_assignees WHERE user_id IN ?)",
+				"incidents.assignee_id IN ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id IN ?)",
 				filter.AssigneeID,
 				filter.AssigneeID,
 			)
@@ -1075,8 +1306,8 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 		}
 		if len(filter.DepartmentID) > 0 {
 			if filter.IncludeUnassignedDepartment {
-				q = q.Where("incidents.department_id IN ? OR (incidents.department_id IS NULL AND incidents.current_state_id IN (SELECT id FROM workflow_states WHERE state_type = 'initial') AND (incidents.assignee_id = ? OR incidents.reporter_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
-					filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID)
+				q = q.Where("incidents.department_id IN ? OR (incidents.department_id IS NULL AND incidents.current_state_id IN (SELECT id FROM workflow_states WHERE state_type IN ('initial','terminal')) AND (incidents.assignee_id = ? OR incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
+					filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID, filter.UserID)
 			} else {
 				q = q.Where("incidents.department_id IN ?", filter.DepartmentID)
 			}
@@ -1088,13 +1319,13 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 		if filter.MyRecord != nil {
 			if len(filter.UserRoleIDs) > 0 {
 				q = q.Where(
-					`incidents.reporter_id = ? OR incidents.assignee_id = ?
+					`incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.assignee_id = ?
 					OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)
 					OR incidents.current_state_id IN (SELECT workflow_state_id FROM state_viewable_roles WHERE role_id IN ?)`,
-					filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.UserRoleIDs,
+					filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.UserRoleIDs,
 				)
 			} else {
-				q = q.Where("incidents.reporter_id = ? OR incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)", filter.MyRecord, filter.MyRecord, filter.MyRecord)
+				q = q.Where("incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)", filter.MyRecord, filter.MyRecord, filter.MyRecord, filter.MyRecord)
 			}
 		}
 		if len(filter.ClassificationID) > 0 {
@@ -1115,24 +1346,24 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 		if codes := normalizeStateCodes(filter.CurrentStateCode); len(codes) != 0 {
 			q = q.Where("incidents."+stateCodeSubquery, codes)
 		}
-		if filter.Priority != nil {
+		if priorities := mergedPriorities(filter); len(priorities) != 0 {
 			q = q.Where(`incidents.id IN (
 				SELECT ilv.incident_id FROM incident_lookup_values ilv
 				INNER JOIN lookup_values lv ON lv.id = ilv.lookup_value_id
 				INNER JOIN lookup_categories lc ON lc.id = lv.category_id
-				WHERE lc.code = 'PRIORITY' AND lv.sort_order = ?
-			)`, *filter.Priority)
+				WHERE lc.code = 'PRIORITY' AND lv.sort_order IN ?
+			)`, priorities)
 		}
 		if len(filter.ReporterID) > 0 {
-			q = q.Where("incidents.reporter_id IN ?", filter.ReporterID)
+			q = q.Where("incidents.reporter_id IN ? OR incidents.created_by_id IN ?", filter.ReporterID, filter.ReporterID)
 		}
 		if filter.ReporterPhone != "" {
 			phone := strings.TrimPrefix(strings.TrimSpace(filter.ReporterPhone), "+")
 			phone = strings.TrimLeft(phone, "0")
 			if phone != "" {
 				phonePattern := "%" + phone + "%"
-				q = q.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ?)",
-					phonePattern, phonePattern)
+				q = q.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ? OR alternate_mobile ILIKE ?)",
+					phonePattern, phonePattern, phonePattern)
 			}
 		}
 		if filter.ReporterPhoneSearch != "" {
@@ -1146,15 +1377,15 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 			phone = strings.TrimLeft(phone, "0")
 			if phone != "" {
 				phonePattern := "%" + phone + "%"
-				q = q.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ?)",
-					phonePattern, phonePattern)
+				q = q.Where("incidents.reporter_phone ILIKE ? OR incidents.reporter_id IN (SELECT id FROM users WHERE phone ILIKE ? OR alternate_mobile ILIKE ?)",
+					phonePattern, phonePattern, phonePattern)
 			}
 		}
 		if filter.SLABreached != nil {
 			q = q.Where("incidents.sla_breached = ?", *filter.SLABreached)
 		}
-		if filter.Source != nil && *filter.Source != "" {
-			q = q.Where("LOWER(incidents.source) = LOWER(?)", *filter.Source)
+		if sources := mergedSources(filter); len(sources) != 0 {
+			q = q.Where("LOWER(incidents.source) IN ?", sources)
 		}
 		if filter.ConvertedToRequest != nil {
 			if *filter.ConvertedToRequest {
@@ -1171,7 +1402,14 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 		}
 		if filter.Search != "" {
 			searchPattern := "%" + filter.Search + "%"
-			q = q.Where("incidents.incident_number ILIKE ? OR incidents.title ILIKE ? OR incidents.description ILIKE ?", searchPattern, searchPattern, searchPattern)
+			if r.cfg != nil && r.cfg.IsNazaha() {
+				// Nazaha: also find incidents by the reporter's name.
+				q = q.Where(r.db.
+					Where("incidents.incident_number ILIKE ? OR incidents.title ILIKE ? OR incidents.description ILIKE ?", searchPattern, searchPattern, searchPattern).
+					Or(reporterNameCondition(filter.Search)))
+			} else {
+				q = q.Where("incidents.incident_number ILIKE ? OR incidents.title ILIKE ? OR incidents.description ILIKE ?", searchPattern, searchPattern, searchPattern)
+			}
 		}
 		if filter.TransitionID != nil || filter.FromStateID != nil || filter.ToStateID != nil {
 			subQuery := r.db.WithContext(ctx).
@@ -1202,7 +1440,7 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 			return q
 		}
 		if filter.FilterType == "created" {
-			q = q.Where("incidents.reporter_id = ?", filter.UserID)
+			q = q.Where("incidents.reporter_id = ? OR incidents.created_by_id = ?", filter.UserID, filter.UserID)
 		}
 		if filter.FilterType == "assigned" {
 			q = q.Where(`incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)`,
@@ -1220,7 +1458,7 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 		}
 		if !isAdmin {
 			if filter.FilterType == "created" {
-				q = q.Where("incidents.reporter_id = ?", filter.UserID)
+				q = q.Where("incidents.reporter_id = ? OR incidents.created_by_id = ?", filter.UserID, filter.UserID)
 			}
 			if filter.FilterType == "assigned" {
 				q = q.Where(`incidents.assignee_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)`,
@@ -1231,9 +1469,9 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 				q = q.Where(`
 					NOT EXISTS (SELECT 1 FROM state_viewable_roles WHERE workflow_state_id = incidents.current_state_id)
 					OR EXISTS (SELECT 1 FROM state_viewable_roles WHERE workflow_state_id = incidents.current_state_id AND role_id IN ?)
-					OR incidents.reporter_id = ? OR incidents.assignee_id = ?
+					OR incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.assignee_id = ?
 					OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)
-				`, filter.UserRoleIDs, filter.UserID, filter.UserID, filter.UserID)
+				`, filter.UserRoleIDs, filter.UserID, filter.UserID, filter.UserID, filter.UserID)
 			}
 		}
 		return q
@@ -1247,8 +1485,8 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 	if err := baseQuery.Count(&stats.Total).Error; err != nil {
 		return nil, err
 	}
-	log.Printf("[GetStatsV2] total=%d is_admin=%v classification_id=%v location_id=%v my_record=%v record_type=%v user_role_ids=%v",
-		stats.Total, isAdmin, filter.ClassificationID, filter.LocationID, filter.MyRecord, filter.RecordType, filter.UserRoleIDs)
+	// log.Printf("[GetStatsV2] total=%d is_admin=%v classification_id=%v location_id=%v my_record=%v record_type=%v user_role_ids=%v",
+	// 	stats.Total, isAdmin, filter.ClassificationID, filter.LocationID, filter.MyRecord, filter.RecordType, filter.UserRoleIDs)
 
 	// SLA Breached
 	slaQuery := applyBaseFilters(
@@ -1321,8 +1559,8 @@ func (r *incidentRepository) GetStatsV2(ctx context.Context, filter *models.Inci
 					NOT EXISTS (SELECT 1 FROM state_viewable_roles WHERE workflow_state_id = ws.id)
 					OR EXISTS (SELECT 1 FROM state_viewable_roles WHERE workflow_state_id = ws.id AND role_id IN ?)
 					OR EXISTS (SELECT 1 FROM incidents WHERE current_state_id = ws.id AND deleted_at IS NULL
-						AND (reporter_id = ? OR assignee_id = ? OR id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))
-				`, filter.UserRoleIDs, filter.UserID, filter.UserID, filter.UserID)
+						AND (reporter_id = ? OR created_by_id = ? OR assignee_id = ? OR id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))
+				`, filter.UserRoleIDs, filter.UserID, filter.UserID, filter.UserID, filter.UserID)
 			}
 		}
 	}
@@ -1433,8 +1671,8 @@ func (r *incidentRepository) GetPriorityCounts(ctx context.Context, filter *mode
 
 		if len(filter.DepartmentID) != 0 {
 			if filter.IncludeUnassignedDepartment {
-				query = query.Where("incidents.department_id IN ? OR (incidents.department_id IS NULL AND incidents.current_state_id IN (SELECT id FROM workflow_states WHERE state_type = 'initial') AND (incidents.assignee_id = ? OR incidents.reporter_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
-					filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID)
+				query = query.Where("incidents.department_id IN ? OR (incidents.department_id IS NULL AND incidents.current_state_id IN (SELECT id FROM workflow_states WHERE state_type IN ('initial','terminal')) AND (incidents.assignee_id = ? OR incidents.reporter_id = ? OR incidents.created_by_id = ? OR incidents.id IN (SELECT incident_id FROM incident_assignees WHERE user_id = ?)))",
+					filter.DepartmentID, filter.UserID, filter.UserID, filter.UserID, filter.UserID)
 			} else {
 				query = query.Where("incidents.department_id IN ?", filter.DepartmentID)
 			}
@@ -1788,6 +2026,31 @@ func (r *incidentRepository) ListAllFeedback(ctx context.Context) ([]models.Inci
 	return feedback, err
 }
 
+func (r *incidentRepository) GetFeedbackCounts(ctx context.Context, incidentIDs []uuid.UUID) (map[uuid.UUID]int, error) {
+	counts := make(map[uuid.UUID]int, len(incidentIDs))
+	if len(incidentIDs) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		IncidentID uuid.UUID `gorm:"column:incident_id"`
+		Count      int       `gorm:"column:count"`
+	}
+	var rows []row
+	if err := r.db.WithContext(ctx).
+		Model(&models.IncidentFeedback{}).
+		Select("incident_id, COUNT(*) AS count").
+		Where("incident_id IN ?", incidentIDs).
+		Where("NULLIF(BTRIM(comment), '') IS NOT NULL").
+		Group("incident_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.IncidentID] = row.Count
+	}
+	return counts, nil
+}
+
 func (r *incidentRepository) LinkFeedbackToTransition(ctx context.Context, feedbackID uuid.UUID, transitionHistoryID uuid.UUID) error {
 	return r.db.WithContext(ctx).
 		Model(&models.IncidentFeedback{}).
@@ -1926,7 +2189,7 @@ func (r *incidentRepository) UpdateFieldsWithVersion(ctx context.Context, id uui
 
 // WithTx returns repository instance using the provided transaction
 func (r *incidentRepository) WithTx(tx *gorm.DB) IncidentRepository {
-	return &incidentRepository{db: tx}
+	return &incidentRepository{db: tx, cfg: r.cfg}
 }
 
 // LockForUpdate acquires a pessimistic lock (SELECT FOR UPDATE)
@@ -2104,12 +2367,19 @@ SELECT
         JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL AND r.is_active = true
         WHERE ur.user_id = ia.uploaded_by_id
     ), '')                       AS uploaded_by_role,
+    COALESCE((
+        SELECT STRING_AGG(DISTINCT COALESCE(NULLIF(r.name_ar, ''), r.name), ', ')
+        FROM user_roles ur
+        JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL AND r.is_active = true
+        WHERE ur.user_id = ia.uploaded_by_id
+    ), '')                       AS uploaded_by_role_ar,
     wt.name                     AS transition_name,
     wt.name_ar                  AS transition_name_ar,
     fs.name                     AS from_state_name,
     fs.name_ar                  AS from_state_name_ar,
     ts.name                     AS to_state_name,
-    ts.name_ar                  AS to_state_name_ar
+    ts.name_ar                  AS to_state_name_ar,
+    (COALESCE(ts.state_type, '') = 'terminal' OR COALESCE(ts.is_ready_to_close, false) OR COALESCE(wt.is_final_close, false)) AS is_closure
 FROM incident_attachments ia
 LEFT JOIN users u                            ON u.id  = ia.uploaded_by_id
 LEFT JOIN incident_transition_histories ith  ON ith.id = ia.transition_history_id
@@ -2143,6 +2413,52 @@ ORDER BY ir.created_at ASC`
 	return results, err
 }
 
+// GetReportStateNameMap returns English name -> Arabic name for workflow states,
+// classifications, departments and locations (first match wins, states first),
+// used to localize names stored as plain English text in revision logs.
+func (r *incidentRepository) GetReportStateNameMap(ctx context.Context) (map[string]string, error) {
+	var rows []struct {
+		Name   string
+		NameAr string
+	}
+	err := r.db.WithContext(ctx).Raw(`
+SELECT name, name_ar FROM (
+    SELECT name, COALESCE(name_ar, '') AS name_ar, 1 AS pri FROM workflow_states
+    UNION ALL SELECT name, COALESCE(name_ar, ''), 2 FROM classifications
+    UNION ALL SELECT name, COALESCE(name_ar, ''), 3 FROM departments
+    UNION ALL SELECT name, COALESCE(name_ar, ''), 4 FROM locations
+    UNION ALL SELECT name, COALESCE(name_ar, ''), 5 FROM lookup_values
+) x WHERE name <> '' AND name_ar <> '' ORDER BY pri`).Scan(&rows).Error
+	m := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if _, exists := m[row.Name]; !exists {
+			m[row.Name] = row.NameAr
+		}
+	}
+	return m, err
+}
+
+// GetReportHierarchyPathAr returns the full "A > B > C" path of a classification or
+// location using Arabic names, falling back to the English name per level when
+// the Arabic one is empty. table must be "classifications" or "locations".
+func (r *incidentRepository) GetReportHierarchyPathAr(ctx context.Context, table string, id uuid.UUID) (string, error) {
+	if table != "classifications" && table != "locations" {
+		return "", fmt.Errorf("unsupported hierarchy table %q", table)
+	}
+	query := fmt.Sprintf(`
+WITH RECURSIVE up AS (
+    SELECT id, parent_id, COALESCE(NULLIF(name_ar, ''), name) AS label, 0 AS depth
+    FROM %[1]s WHERE id = ?
+    UNION ALL
+    SELECT t.id, t.parent_id, COALESCE(NULLIF(t.name_ar, ''), t.name), up.depth + 1
+    FROM %[1]s t JOIN up ON t.id = up.parent_id
+)
+SELECT COALESCE(string_agg(label, ' > ' ORDER BY depth DESC), '') FROM up`, table)
+	var path string
+	err := r.db.WithContext(ctx).Raw(query, id).Scan(&path).Error
+	return path, err
+}
+
 func (r *incidentRepository) GetReportIncidentData(ctx context.Context, incidentID uuid.UUID) (*models.IncidentReportData, error) {
 	var result models.IncidentReportData
 	sql := `
@@ -2162,6 +2478,8 @@ SELECT
     COALESCE(i.country, '')     AS country,
     COALESCE(i.postal_code, '') AS postal_code,
     COALESCE(i.custom_fields, '') AS custom_fields,
+    COALESCE(i.caller_identity_text, '') AS caller_identity_text,
+    COALESCE(i.cooperation_status, '') AS cooperation_status,
     COALESCE(ws.name, '')       AS status_name,
     COALESCE(ws.name_ar, '')    AS status_name_ar,
     COALESCE(cl.name, '')       AS classification_name,
@@ -2180,13 +2498,41 @@ SELECT
     COALESCE(asn.first_name, '') AS assignee_first_name,
     COALESCE(asn.last_name, '')  AS assignee_last_name,
     COALESCE(dep.name, '')       AS department_name,
+    COALESCE(dep.name_ar, '')    AS department_name_ar,
     COALESCE((
         SELECT string_agg(u2.first_name || ' ' || u2.last_name, ', ')
         FROM incident_assignees ia2
         JOIN users u2 ON u2.id = ia2.user_id
         WHERE ia2.incident_id = i.id
-    ), '') AS assignees_name
+    ), '') AS assignees_name,
+    COALESCE(apv.by_name, '')  AS approved_by_name,  apv.at AS approved_at,
+    COALESCE(rtc.by_name, '')  AS ready_to_close_by_name, rtc.at AS ready_to_close_at,
+    COALESCE(fcl.by_name, '')  AS closed_by_name
 FROM incidents i
+LEFT JOIN LATERAL (
+    SELECT TRIM(CONCAT_WS(' ', pu.first_name, pu.last_name)) AS by_name, h.transitioned_at AS at
+    FROM incident_transition_histories h
+    LEFT JOIN workflow_transitions t ON t.id = h.transition_id
+    LEFT JOIN users pu               ON pu.id = h.performed_by_id
+    WHERE h.incident_id = i.id AND LOWER(t.code) = 'approve'
+    ORDER BY h.transitioned_at DESC LIMIT 1
+) apv ON true
+LEFT JOIN LATERAL (
+    SELECT TRIM(CONCAT_WS(' ', pu.first_name, pu.last_name)) AS by_name, h.transitioned_at AS at
+    FROM incident_transition_histories h
+    JOIN workflow_states s ON s.id = h.to_state_id AND s.is_ready_to_close = true
+    LEFT JOIN users pu     ON pu.id = h.performed_by_id
+    WHERE h.incident_id = i.id
+    ORDER BY h.transitioned_at DESC LIMIT 1
+) rtc ON true
+LEFT JOIN LATERAL (
+    SELECT TRIM(CONCAT_WS(' ', pu.first_name, pu.last_name)) AS by_name
+    FROM incident_transition_histories h
+    JOIN workflow_transitions t ON t.id = h.transition_id AND t.is_final_close = true
+    LEFT JOIN users pu          ON pu.id = h.performed_by_id
+    WHERE h.incident_id = i.id
+    ORDER BY h.transitioned_at DESC LIMIT 1
+) fcl ON true
 LEFT JOIN workflow_states ws ON ws.id  = i.current_state_id
 LEFT JOIN classifications cl  ON cl.id  = i.classification_id
 LEFT JOIN locations loc        ON loc.id = i.location_id
@@ -2215,4 +2561,66 @@ WHERE ilv.incident_id = ?
 ORDER BY lc.name, lv.sort_order`
 	err := r.db.WithContext(ctx).Raw(sql, incidentID).Scan(&results).Error
 	return results, err
+}
+
+// RecurrenceInfo is the earlier-incident match for a listed incident.
+type RecurrenceInfo struct {
+	IncidentNumber string
+	Count          int
+}
+
+func (r *incidentRepository) FindRecurrences(ctx context.Context, ids []uuid.UUID, radiusMeters float64) (map[uuid.UUID]RecurrenceInfo, error) {
+	result := make(map[uuid.UUID]RecurrenceInfo)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	// Distance condition: PostGIS uses the gist index idx_incidents_geog (same expression as
+	// the list radius filter). Otherwise a lat/long bounding box lets idx_incidents_geo prune
+	// before the exact haversine check (Earth radius 6,371,000 m).
+	distanceCond := `prev.latitude BETWEEN cur.latitude - @radius / 111320.0 AND cur.latitude + @radius / 111320.0
+				  AND prev.longitude BETWEEN cur.longitude - @radius / (111320.0 * GREATEST(cos(radians(cur.latitude)), 0.01))
+				                         AND cur.longitude + @radius / (111320.0 * GREATEST(cos(radians(cur.latitude)), 0.01))
+				  AND 6371000 * acos(LEAST(1, GREATEST(-1,
+						cos(radians(cur.latitude)) * cos(radians(prev.latitude)) *
+						cos(radians(prev.longitude) - radians(cur.longitude)) +
+						sin(radians(cur.latitude)) * sin(radians(prev.latitude))))) <= @radius`
+	if r.cfg.Geo.PostGISEnabled {
+		distanceCond = `ST_DWithin(
+					ST_MakePoint(prev.longitude, prev.latitude)::geography,
+					ST_MakePoint(cur.longitude, cur.latitude)::geography,
+					@radius)`
+	}
+	rows, err := r.db.WithContext(ctx).Raw(`
+		SELECT cur.id, p.incident_number, p.cnt
+		FROM incidents cur
+		JOIN LATERAL (
+			SELECT (array_agg(x.incident_number ORDER BY x.created_at DESC))[1] AS incident_number, COUNT(*) AS cnt
+			FROM (
+				SELECT prev.incident_number, prev.created_at
+				FROM incidents prev
+				WHERE prev.deleted_at IS NULL
+				  AND prev.id <> cur.id
+				  AND prev.classification_id = cur.classification_id
+				  AND prev.record_type = cur.record_type
+				  AND prev.created_at < cur.created_at
+				  AND `+distanceCond+`
+			) x
+			HAVING COUNT(*) > 0
+		) p ON true
+		WHERE cur.id IN @ids AND cur.latitude IS NOT NULL AND cur.longitude IS NOT NULL
+		  AND cur.classification_id IS NOT NULL
+	`, sql.Named("radius", radiusMeters), sql.Named("ids", ids)).Rows()
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var info RecurrenceInfo
+		if err := rows.Scan(&id, &info.IncidentNumber, &info.Count); err != nil {
+			continue
+		}
+		result[id] = info
+	}
+	return result, nil
 }
