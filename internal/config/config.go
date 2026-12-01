@@ -200,17 +200,17 @@ type AutoAssignConfig struct {
 	IntervalMinutes int
 }
 
-// IncidentDraftConfig holds settings for incident drafts.
+// IncidentDraftConfig holds incident draft defaults; admins can override them at runtime.
 type IncidentDraftConfig struct {
-	// TTLDays is how long an untouched draft lives before it is pruned (default 30). env: INCIDENT_DRAFT_TTL_DAYS
+	// TTLDays is how long an untouched draft lives (0 = never).
 	TTLDays int
 	// ExpiryWarnDays is the window in which the list reports days_to_expiry (default 7). env: INCIDENT_DRAFT_EXPIRY_WARN_DAYS
 	ExpiryWarnDays int
-	// RequiredFields are the draft fields counted as "x of y required" and enforced on publish,
-	// comma separated in env. env: INCIDENT_DRAFT_REQUIRED_FIELDS
-	// (default: title,classification_id,location_id,latitude,longitude)
-	RequiredFields []string
-	// PruneIntervalMinutes controls how often the prune runs (default 1440 = daily). env: INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES
+	// AutoSaveSeconds is how often the form auto-saves a draft with unsaved changes (default 60).
+	// env: INCIDENT_DRAFT_AUTOSAVE_SECONDS
+	AutoSaveSeconds int
+	// PruneIntervalMinutes controls how often the prune runs (default 1440, daily; it also runs at
+	// startup). env: INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES
 	PruneIntervalMinutes int
 }
 
@@ -565,7 +565,7 @@ func Load() *Config {
 		IncidentDraft: IncidentDraftConfig{
 			TTLDays:              getEnvAsInt("INCIDENT_DRAFT_TTL_DAYS", 30),
 			ExpiryWarnDays:       getEnvAsInt("INCIDENT_DRAFT_EXPIRY_WARN_DAYS", 7),
-			RequiredFields:       getEnvAsStringSlice("INCIDENT_DRAFT_REQUIRED_FIELDS", []string{"title", "classification_id", "location_id", "latitude", "longitude"}),
+			AutoSaveSeconds:      getEnvAsInt("INCIDENT_DRAFT_AUTOSAVE_SECONDS", 60),
 			PruneIntervalMinutes: getEnvAsInt("INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES", 1440),
 		},
 		GoalManagement: GoalManagementConfig{

@@ -186,7 +186,7 @@ func main() {
 	finalCloseWhatsAppFeedbackSessionService := services.NewFinalCloseWhatsAppFeedbackSessionService(cfg.FinalCloseWhatsAppFeedback.SessionBaseURL)
 	publicFeedbackService := services.NewIncidentPublicFeedbackService(publicFeedbackRepo, incidentRepo, notificationService, incidentService, workflowRepo, classificationRepo, finalCloseWhatsAppFeedbackSessionService)
 	commentTemplateService := services.NewCommentTemplateService(commentTemplateRepo)
-	incidentDraftService := services.NewIncidentDraftService(incidentDraftRepo, incidentService, workflowService, minioStorage, redisClient, cfg.IncidentDraft)
+	incidentDraftService := services.NewIncidentDraftService(incidentDraftRepo, minioStorage, redisClient, cfg.IncidentDraft, configService)
 
 	// Goal management services
 	var documentaClient storage.DocumentaClient
@@ -330,6 +330,8 @@ func main() {
 	configHandler := handlers.NewConfigHandler(configService, actionLogService, configAttachmentService)
 	incidentHandler.SetConfigAttachmentService(configAttachmentService)
 	incidentHandler.SetActionLogService(actionLogService)
+	incidentHandler.SetDraftService(incidentDraftService)
+	incidentService.SetDraftRepository(incidentDraftRepo)
 	settingsService.SetConfigService(configService)
 	settingsHandler := handlers.NewSettingsHandler(settingsService)
 	jwksHandler := handlers.NewJWKSHandler(ssoJWTManager)
@@ -348,7 +350,7 @@ func main() {
 	escalationPolicyHandler := handlers.NewEscalationPolicyHandler(escalationPolicyService, userRepo, departmentRepo, actionLogService)
 	feedbackTemplateHandler := handlers.NewFeedbackTemplateHandler(feedbackTemplateService)
 	commentTemplateHandler := handlers.NewCommentTemplateHandler(commentTemplateService)
-	incidentDraftHandler := handlers.NewIncidentDraftHandler(incidentDraftService)
+	incidentDraftHandler := handlers.NewIncidentDraftHandler(incidentDraftService, cfg, actionLogService)
 	rejectionLogHandler := handlers.NewRejectionLogHandler(rejectionLogRepo)
 	nasaqClient := services.NewNasaqClient(cfg.Nasaq)
 	nasaqVerificationHandler := handlers.NewNasaqVerificationHandler(incidentRepo, nasaqVerificationRepo, nasaqClient)
@@ -608,6 +610,7 @@ func main() {
 	incidentDrafts.Post("/", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.Create)
 	incidentDrafts.Get("/", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.List)
 	incidentDrafts.Get("/count", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.Count)
+	incidentDrafts.Get("/settings", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.Settings)
 	incidentDrafts.Get("/:id", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.GetByID)
 	incidentDrafts.Put("/:id", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.Update)
 	incidentDrafts.Delete("/:id", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.Delete)
@@ -615,7 +618,6 @@ func main() {
 	incidentDrafts.Get("/:id/attachments", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.ListAttachments)
 	incidentDrafts.Get("/:id/attachments/:attachment_id", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.DownloadAttachment)
 	incidentDrafts.Delete("/:id/attachments/:attachment_id", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.DeleteAttachment)
-	incidentDrafts.Post("/:id/publish", authMiddleware.RequirePermission("incidents:create"), incidentDraftHandler.Publish)
 
 	// Incident routes (authenticated users)
 	incidents := v1.Group("/incidents", authMiddleware.Authenticate(), licenseMiddleware.RequireLicensedFeature(string(licensing.FeatureIncidents)))

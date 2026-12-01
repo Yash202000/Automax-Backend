@@ -465,6 +465,11 @@ type IncidentCreateRequest struct {
 	ReporterAddress       string  `json:"reporter_address" validate:"omitempty,max=500"`
 	// LinkedIncidentID is set by the handler from LinkedIncidentNumber.
 	LinkedIncidentID *uuid.UUID `json:"-"`
+
+	// DraftID publishes the caller's draft: its attachments move to the incident and it is removed.
+	DraftID string `json:"draft_id,omitempty" validate:"omitempty,uuid"`
+	// DraftNumber is set while publishing so the creation history says which draft it came from.
+	DraftNumber string `json:"-"`
 }
 
 type IncidentUpdateRequest struct {

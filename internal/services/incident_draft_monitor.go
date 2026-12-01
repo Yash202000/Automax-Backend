@@ -29,14 +29,15 @@ func (m *incidentDraftMonitor) Start(ctx context.Context) {
 	if m.running {
 		return
 	}
-	if m.cfg.TTLDays <= 0 || m.cfg.PruneIntervalMinutes <= 0 {
-		log.Println("Incident Draft Monitor disabled: INCIDENT_DRAFT_TTL_DAYS / INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES not positive")
+	// The TTL is read on each run (admins can change it); a TTL of 0 makes a run a no-op.
+	if m.cfg.PruneIntervalMinutes <= 0 {
+		log.Println("Incident Draft Monitor disabled: INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES not positive")
 		return
 	}
 
 	m.running = true
 	interval := time.Duration(m.cfg.PruneIntervalMinutes) * time.Minute
-	log.Printf("Incident Draft Monitor started: ttl=%dd interval=%v", m.cfg.TTLDays, interval)
+	log.Printf("Incident Draft Monitor started: interval=%v", interval)
 
 	go func() {
 		m.prune(ctx)

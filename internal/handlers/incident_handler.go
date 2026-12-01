@@ -47,6 +47,7 @@ type IncidentHandler struct {
 	configAttachments   *services.ConfigAttachmentService
 	actionLogSvc        services.ActionLogService
 	notificationService *services.NotificationService
+	draftService        services.IncidentDraftService
 }
 
 func NewIncidentHandler(service services.IncidentService, userService services.UserService, userRepo repository.UserRepository, incidentRepo repository.IncidentRepository, workflowRepo repository.WorkflowRepository, locationRepo repository.LocationRepository, classificationRepo repository.ClassificationRepository, storage *storage.MinIOStorage, presenceService services.PresenceService, cfg *config.Config) *IncidentHandler {
@@ -63,6 +64,11 @@ func NewIncidentHandler(service services.IncidentService, userService services.U
 		validator:          validator.New(),
 		cfg:                cfg,
 	}
+}
+
+// SetDraftService lets POST /incidents publish a draft.
+func (h *IncidentHandler) SetDraftService(svc services.IncidentDraftService) {
+	h.draftService = svc
 }
 
 // SetNotificationService wires in the notification service used for template-based SMS.
@@ -217,11 +223,26 @@ func (h *IncidentHandler) CreateIncident(c *fiber.Ctx) error {
 
 	userID := c.Locals(constants.ContextKeys.UserID).(uuid.UUID)
 
+	if req.DraftID != "" && h.draftService != nil {
+		// Publishing a draft: the normal create, plus the draft is removed in the same transaction.
+		draftID, _ := uuid.Parse(req.DraftID) // format checked by validation above
+		draft, derr := h.draftService.Get(c.UserContext(), draftID, userID)
+		if derr != nil {
+			if errors.Is(derr, services.ErrDraftNotFound) {
+				return ErrorResponseWithKey(c, fiber.StatusNotFound, "incident_draft_not_found", req.Source)
+			}
+			return utils.InternalErrorResponse(c, derr, i18n.T(c.UserContext(), "internal_server_error"))
+		}
+		req.DraftNumber = draft.DraftNumber
+	}
 	incident, err := h.service.CreateIncident(c.UserContext(), &req, userID)
 	if err != nil {
 		fmt.Println("error:", err)
 
 		switch {
+		case errors.Is(err, services.ErrDraftNotFound):
+			return ErrorResponseWithKey(c, fiber.StatusNotFound, "incident_draft_not_found", req.Source)
+
 		case errors.Is(err, services.ErrDuplicateIncident):
 			return ErrorResponseWithKey(c, fiber.StatusConflict, "duplicate_incident", req.Source)
 

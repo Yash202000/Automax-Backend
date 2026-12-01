@@ -1,10 +1,16 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"strings"
+	"unicode/utf8"
 
+	"github.com/automax/backend/internal/config"
+	"github.com/automax/backend/internal/middleware"
 	"github.com/automax/backend/internal/models"
 	"github.com/automax/backend/internal/repository"
 	"github.com/automax/backend/internal/services"
@@ -16,36 +22,87 @@ import (
 	"github.com/google/uuid"
 )
 
-// IncidentDraftHandler serves the owner-only draft endpoints. Every call is scoped to
-// the authenticated user, so another user's draft is indistinguishable from a missing one.
+// IncidentDraftHandler serves owner-only draft endpoints; another user's draft looks missing.
+// Publishing goes through POST /incidents with draft_id, so it gets the normal create checks.
 type IncidentDraftHandler struct {
-	service services.IncidentDraftService
+	service      services.IncidentDraftService
+	cfg          *config.Config
+	actionLogSvc services.ActionLogService
 }
 
-func NewIncidentDraftHandler(service services.IncidentDraftService) *IncidentDraftHandler {
-	return &IncidentDraftHandler{service: service}
+func NewIncidentDraftHandler(service services.IncidentDraftService, cfg *config.Config, actionLogSvc services.ActionLogService) *IncidentDraftHandler {
+	return &IncidentDraftHandler{service: service, cfg: cfg, actionLogSvc: actionLogSvc}
 }
 
 func draftOwner(c *fiber.Ctx) uuid.UUID {
 	return c.Locals(constants.ContextKeys.UserID).(uuid.UUID)
 }
 
-// parseSaveRequest binds and validates a save body (format checks only, nothing required).
-// On failure it has already written the response, and ok is false.
-func (h *IncidentDraftHandler) parseSaveRequest(c *fiber.Ctx) (req models.IncidentDraftSaveRequest, ok bool, err error) {
-	if perr := c.BodyParser(&req); perr != nil {
-		return req, false, utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(c.UserContext(), "invalid_request_body"))
-	}
-
-	validationErrors := validation.ValidateStruct(c.UserContext(), &req.IncidentDraftPayload)
-	if req.AlternateMobileNumber != "" && utils.SameMobile(req.AlternateMobileNumber, req.CallerPhone) {
-		if validationErrors == nil {
-			validationErrors = map[string]string{}
+// draftFormatErrors runs Create Incident's format and length checks, not the required ones.
+// It normalizes req like Create does and uses the same error keys.
+func draftFormatErrors(ctx context.Context, cfg *config.Config, req *models.IncidentCreateRequest) map[string]string {
+	// Pickers not chosen yet arrive as "": no value, not a malformed id.
+	for _, p := range []**string{&req.ClassificationID, &req.LocationID, &req.AssigneeID, &req.DepartmentID,
+		&req.DueDate, &req.ConcernedAuthorityID, &req.ReporterNationalityID} {
+		if *p != nil && strings.TrimSpace(**p) == "" {
+			*p = nil
 		}
-		validationErrors["caller_alternate_mobile_number"] = i18n.T(c.UserContext(), "alternate_mobile_same_as_primary")
 	}
-	if len(validationErrors) != 0 {
-		return req, false, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "errors": validationErrors})
+	req.CallerIdentityText = strings.TrimSpace(req.CallerIdentityText)
+	req.CooperationStatus = strings.ToLower(strings.TrimSpace(req.CooperationStatus))
+
+	errs := validation.ValidateStructFormat(ctx, req)
+	if errs == nil {
+		errs = map[string]string{}
+	}
+	if req.AlternateMobile != "" && utils.SameMobile(req.AlternateMobile, req.ReporterPhone) {
+		errs["alternate_mobile"] = i18n.T(ctx, "alternate_mobile_same_as_primary")
+	}
+	if cfg.IsNazaha() {
+		req.TrimNazahaFields()
+		if req.CallerNumber != "" {
+			req.CallerNumber = utils.NormalizeMobile(req.CallerNumber, utils.SystemCountryCode())
+		}
+		for field, msg := range validateNazahaFields(ctx, req) {
+			if _, exists := errs[field]; !exists {
+				errs[field] = msg
+			}
+		}
+	} else {
+		req.ClearNazahaFields()
+	}
+	// Same EPM940 description limit as Create.
+	if strings.EqualFold(strings.TrimSpace(cfg.ClientCode), constants.CLIENT_CODE.EPM940) &&
+		utf8.RuneCountInString(req.Description) > cfg.MaxDescriptionLength {
+		errs["Description"] = i18n.T(ctx, "max_description_length_exceeded")
+	}
+	return errs
+}
+
+// parseSaveRequest binds and checks a save body; on failure it writes the response.
+func (h *IncidentDraftHandler) parseSaveRequest(c *fiber.Ctx) (req models.IncidentDraftSaveRequest, ok bool, err error) {
+	ctx := c.UserContext()
+	if perr := c.BodyParser(&req); perr != nil {
+		return req, false, utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, "invalid_request_body"))
+	}
+	errs := draftFormatErrors(ctx, h.cfg, &req.Data)
+	if req.Completion != nil {
+		for field, msg := range validation.ValidateStruct(ctx, req.Completion) {
+			errs["completion."+field] = msg
+		}
+	}
+	for field, msg := range validation.ValidateStruct(ctx, &struct {
+		Version         int    `validate:"omitempty,min=0"`
+		ClientRequestID string `validate:"omitempty,max=100"`
+	}{req.Version, req.ClientRequestID}) {
+		errs[field] = msg
+	}
+	if len(errs) != 0 {
+		return req, false, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"success": false,
+			"error":   i18n.T(ctx, "incident_draft_invalid_fields"),
+			"errors":  errs,
+		})
 	}
 	return req, true, nil
 }
@@ -53,44 +110,42 @@ func (h *IncidentDraftHandler) parseSaveRequest(c *fiber.Ctx) (req models.Incide
 // draftError maps service errors to HTTP responses.
 func (h *IncidentDraftHandler) draftError(c *fiber.Ctx, err error) error {
 	ctx := c.UserContext()
-	var verr *services.DraftValidationError
 	switch {
-	case errors.As(err, &verr):
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"success": false,
-			"error":   i18n.T(ctx, "incident_draft_missing_fields"),
-			"errors":  verr.Fields,
-		})
 	case errors.Is(err, services.ErrDraftNotFound), errors.Is(err, repository.ErrDraftAttachmentNotFound):
 		return utils.ErrorResponse(c, fiber.StatusNotFound, i18n.T(ctx, err.Error()))
-	case errors.Is(err, services.ErrDraftVersionConflict), errors.Is(err, services.ErrDraftRequestPending), errors.Is(err, services.ErrDraftPublished):
+	case errors.Is(err, services.ErrDraftVersionConflict), errors.Is(err, services.ErrDraftRequestPending):
 		return utils.ErrorResponse(c, fiber.StatusConflict, i18n.T(ctx, err.Error()))
 	case errors.Is(err, services.ErrDraftEmpty):
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, err.Error()))
-
-	// Publish runs CreateIncident, so its sentinels apply here too.
-	case errors.Is(err, services.ErrEmptyWorkflow):
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, "draft_empty_workflow"))
-	case errors.Is(err, services.ErrDuplicateIncident):
-		return utils.ErrorResponse(c, fiber.StatusConflict, i18n.T(ctx, "duplicate_incident"))
-	case errors.Is(err, services.ErrInvalidLocation):
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, "invalid_location_class"))
-	case errors.Is(err, services.ErrLocationNotFound),
-		errors.Is(err, services.ErrClassificationNotFound),
-		errors.Is(err, services.ErrLocationNotSelectable),
-		errors.Is(err, services.ErrClassificationNotSelectable):
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, err.Error()))
 	default:
 		return utils.InternalErrorResponse(c, err, i18n.T(ctx, "internal_server_error"))
 	}
 }
 
+func (h *IncidentDraftHandler) logAction(c *fiber.Ctx, action, resourceID, description string) {
+	if h.actionLogSvc == nil {
+		return
+	}
+	middleware.LogAction(c, h.actionLogSvc, &services.LogActionParams{
+		Action:      action,
+		Module:      "incident_drafts",
+		ResourceID:  resourceID,
+		Description: description,
+		Status:      "success",
+	})
+}
+
 func parseDraftID(c *fiber.Ctx) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {
-		return uuid.Nil, utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(c.UserContext(), "invalid_id"))
+		return uuid.Nil, utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(c.UserContext(), "invalid_draft_id"))
 	}
 	return id, nil
+}
+
+// Settings handles GET /incident-drafts/settings
+func (h *IncidentDraftHandler) Settings(c *fiber.Ctx) error {
+	return utils.SuccessResponse(c, fiber.StatusOK, i18n.T(c.UserContext(), "incident_draft_settings_retrieved"), h.service.Settings())
 }
 
 // Create handles POST /incident-drafts
@@ -103,10 +158,11 @@ func (h *IncidentDraftHandler) Create(c *fiber.Ctx) error {
 	if err != nil {
 		return h.draftError(c, err)
 	}
+	h.logAction(c, "create", resp.ID.String(), fmt.Sprintf("Saved incident draft %s", resp.DraftNumber))
 	return utils.SuccessResponse(c, fiber.StatusCreated, i18n.T(c.UserContext(), "incident_draft_created"), resp)
 }
 
-// Update handles PUT /incident-drafts/:id (full replace; body carries the version).
+// Update handles PUT /incident-drafts/:id. Not action-logged because auto-save calls it.
 func (h *IncidentDraftHandler) Update(c *fiber.Ctx) error {
 	id, err := parseDraftID(c)
 	if err != nil {
@@ -159,7 +215,7 @@ func (h *IncidentDraftHandler) List(c *fiber.Ctx) error {
 	return utils.PaginatedSuccessResponse(c, items, filter.Page, filter.Limit, total)
 }
 
-// Count handles GET /incident-drafts/count (the nav badge).
+// Count handles GET /incident-drafts/count
 func (h *IncidentDraftHandler) Count(c *fiber.Ctx) error {
 	n, err := h.service.Count(c.UserContext(), draftOwner(c))
 	if err != nil {
@@ -177,28 +233,8 @@ func (h *IncidentDraftHandler) Delete(c *fiber.Ctx) error {
 	if err := h.service.Delete(c.UserContext(), id, draftOwner(c)); err != nil {
 		return h.draftError(c, err)
 	}
+	h.logAction(c, "delete", id.String(), "Deleted incident draft")
 	return utils.SuccessResponse(c, fiber.StatusOK, i18n.T(c.UserContext(), "incident_draft_deleted"), nil)
-}
-
-// Publish handles POST /incident-drafts/:id/publish
-func (h *IncidentDraftHandler) Publish(c *fiber.Ctx) error {
-	id, err := parseDraftID(c)
-	if err != nil {
-		return err
-	}
-	result, err := h.service.Publish(c.UserContext(), id, draftOwner(c))
-	if err != nil {
-		return h.draftError(c, err)
-	}
-	if len(result.FailedAttachments) > 0 {
-		// The incident exists but some files did not move; the draft stays open and calling
-		// publish again retries only those files.
-		return utils.SuccessResponse(c, fiber.StatusAccepted, i18n.T(c.UserContext(), "incident_draft_publish_partial"), fiber.Map{
-			"incident":           result.Incident,
-			"failed_attachments": result.FailedAttachments,
-		})
-	}
-	return utils.SuccessResponse(c, fiber.StatusCreated, i18n.T(c.UserContext(), "incident_draft_published"), result.Incident)
 }
 
 // UploadAttachment handles POST /incident-drafts/:id/attachments (multipart field "file").
@@ -219,7 +255,7 @@ func (h *IncidentDraftHandler) UploadAttachment(c *fiber.Ctx) error {
 
 	resp, err := h.service.AddAttachment(c.UserContext(), id, draftOwner(c), src, header)
 	if err != nil {
-		if errors.Is(err, services.ErrDraftNotFound) || errors.Is(err, services.ErrDraftPublished) {
+		if errors.Is(err, services.ErrDraftNotFound) {
 			return h.draftError(c, err)
 		}
 		return utils.InternalErrorResponse(c, err, i18n.T(c.UserContext(), "failed_to_upload_file"))
@@ -263,8 +299,17 @@ func (h *IncidentDraftHandler) DownloadAttachment(c *fiber.Ctx) error {
 	if rerr != nil {
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "failed_to_read_file"))
 	}
-	c.Set("Content-Type", att.MimeType)
-	c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", att.FileName))
+	contentType := att.MimeType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	c.Set("Content-Type", contentType)
+	// FormatMediaType encodes non-ASCII (e.g. Arabic) names, like incident downloads.
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": att.FileName}); cd != "" {
+		c.Set("Content-Disposition", cd)
+	} else {
+		c.Set("Content-Disposition", "attachment")
+	}
 	return c.Send(data)
 }
 

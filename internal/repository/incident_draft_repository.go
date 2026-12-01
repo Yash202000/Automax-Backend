@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/automax/backend/internal/models"
@@ -17,43 +16,36 @@ import (
 var (
 	ErrDraftNotFound           = errors.New("incident_draft_not_found")
 	ErrDraftVersionConflict    = errors.New("incident_draft_version_conflict")
-	ErrDraftPublished          = errors.New("incident_draft_already_published")
 	ErrDraftAttachmentNotFound = errors.New("incident_draft_attachment_not_found")
 )
 
 // DraftNumberSequence is the Postgres sequence behind DRF-xxxxx; created in database.Migrate.
 const DraftNumberSequence = "incident_draft_seq"
 
+// IncidentDraftSearch is the search text plus phone digits without country code or leading
+// zero, so "+966 50…" and "050…" match the same caller.
+type IncidentDraftSearch struct {
+	Text        string
+	PhoneDigits string
+}
+
 type IncidentDraftRepository interface {
 	Create(ctx context.Context, draft *models.IncidentDraft) error
-	// FindByID returns the owner's unpublished draft, or ErrDraftNotFound (also for other
-	// users' drafts and for published ones).
+	// FindByID returns the owner's draft, or ErrDraftNotFound (also for other users' drafts).
 	FindByID(ctx context.Context, id, ownerID uuid.UUID) (*models.IncidentDraft, error)
-	// FindByIDForUpdate takes a row lock and also returns published drafts, so publish, upload and
-	// delete can tell "already published" (409) from "gone" (404); call it on a repository obtained from Transaction.
+	// FindByIDForUpdate is FindByID with a row lock; call it on a repository from Transaction.
 	FindByIDForUpdate(ctx context.Context, id, ownerID uuid.UUID) (*models.IncidentDraft, error)
-	List(ctx context.Context, ownerID uuid.UUID, filter *models.IncidentDraftFilter) ([]models.IncidentDraft, int64, error)
+	List(ctx context.Context, ownerID uuid.UUID, search IncidentDraftSearch, filter *models.IncidentDraftFilter) ([]models.IncidentDraft, int64, error)
 	Count(ctx context.Context, ownerID uuid.UUID) (int64, error)
 	// UpdateWithVersion replaces the draft if version still matches, else ErrDraftVersionConflict.
-	// keep is written only when non-nil.
-	UpdateWithVersion(ctx context.Context, draft *models.IncidentDraft, expectedVersion int, keep *bool) error
+	UpdateWithVersion(ctx context.Context, draft *models.IncidentDraft, expectedVersion int) error
 	// Delete removes the owner's draft and its attachment rows permanently and returns the
 	// storage keys of the files so the caller can remove the objects.
 	Delete(ctx context.Context, id, ownerID uuid.UUID) ([]string, error)
-	// SetPublishedIncident records the incident a publish created. Call it on the repository
-	// of the publish transaction, which already holds the row lock.
-	SetPublishedIncident(ctx context.Context, id, ownerID, incidentID uuid.UUID) error
-	// MarkPublished stamps published_at on a draft that became an incident. It also clears
-	// keep so the row is pruned with the others once it ages out.
-	MarkPublished(ctx context.Context, id, ownerID uuid.UUID) error
 	// ReferencedPaths returns which of the storage keys an incident attachment (including a
 	// soft-deleted one) still points at, so their objects must not be removed.
 	ReferencedPaths(ctx context.Context, paths []string) (map[string]bool, error)
-
-	// PruneExpired permanently deletes drafts (including published ones)
-	// last updated before cutoff, except those flagged keep, together with their attachment
-	// rows. It returns how many drafts went, their ids (for cache invalidation) and the storage
-	// keys left to remove.
+	// PruneExpired hard-deletes drafts updated before cutoff; returns count, ids and file keys.
 	PruneExpired(ctx context.Context, cutoff time.Time) (int64, []uuid.UUID, []string, error)
 
 	// Touch bumps updated_at (resetting expiry) without changing version.
@@ -62,10 +54,10 @@ type IncidentDraftRepository interface {
 	ListAttachments(ctx context.Context, draftID uuid.UUID) ([]models.IncidentDraftAttachment, error)
 	FindAttachment(ctx context.Context, draftID, attachmentID uuid.UUID) (*models.IncidentDraftAttachment, error)
 	DeleteAttachment(ctx context.Context, draftID, attachmentID uuid.UUID) error
-	// DeleteAttachmentsByID removes the rows only (their files now belong to an incident).
-	DeleteAttachmentsByID(ctx context.Context, ids []uuid.UUID) error
 	// Transaction runs fn with a repository bound to a single transaction.
 	Transaction(ctx context.Context, fn func(tx IncidentDraftRepository) error) error
+	// WithTx returns a repository bound to a transaction someone else opened.
+	WithTx(tx *gorm.DB) IncidentDraftRepository
 }
 
 type incidentDraftRepository struct {
@@ -88,11 +80,8 @@ func (r *incidentDraftRepository) Create(ctx context.Context, draft *models.Inci
 	return r.db.WithContext(ctx).Create(draft).Error
 }
 
-func (r *incidentDraftRepository) find(ctx context.Context, id, ownerID uuid.UUID, lock, unpublishedOnly bool) (*models.IncidentDraft, error) {
+func (r *incidentDraftRepository) find(ctx context.Context, id, ownerID uuid.UUID, lock bool) (*models.IncidentDraft, error) {
 	q := r.db.WithContext(ctx)
-	if unpublishedOnly {
-		q = q.Where("published_at IS NULL")
-	}
 	if lock {
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -107,27 +96,28 @@ func (r *incidentDraftRepository) find(ctx context.Context, id, ownerID uuid.UUI
 }
 
 func (r *incidentDraftRepository) FindByID(ctx context.Context, id, ownerID uuid.UUID) (*models.IncidentDraft, error) {
-	return r.find(ctx, id, ownerID, false, true)
+	return r.find(ctx, id, ownerID, false)
 }
 
 func (r *incidentDraftRepository) FindByIDForUpdate(ctx context.Context, id, ownerID uuid.UUID) (*models.IncidentDraft, error) {
-	return r.find(ctx, id, ownerID, true, false)
+	return r.find(ctx, id, ownerID, true)
 }
 
-func (r *incidentDraftRepository) List(ctx context.Context, ownerID uuid.UUID, f *models.IncidentDraftFilter) ([]models.IncidentDraft, int64, error) {
-	q := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).Where("created_by = ? AND published_at IS NULL", ownerID)
+func (r *incidentDraftRepository) List(ctx context.Context, ownerID uuid.UUID, search IncidentDraftSearch, f *models.IncidentDraftFilter) ([]models.IncidentDraft, int64, error) {
+	q := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).Where("created_by = ?", ownerID)
 
-	if s := strings.TrimSpace(f.Search); s != "" {
-		like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
-		q = q.Where(`draft_number ILIKE ? OR title ILIKE ? OR description ILIKE ? OR caller_info->>'phone' ILIKE ?
-			OR concat_ws(' ', caller_info->>'first_name', caller_info->>'middle_name', caller_info->>'last_name') ILIKE ?`,
-			like, like, like, like, like)
+	if search.Text != "" {
+		like := "%" + escapeLike(search.Text) + "%"
+		cond := "draft_number ILIKE ? OR caller_name ILIKE ? OR caller_phone ILIKE ?"
+		args := []interface{}{like, like, like}
+		if search.PhoneDigits != "" {
+			cond += ` OR regexp_replace(caller_phone, '\D', '', 'g') LIKE ?`
+			args = append(args, "%"+search.PhoneDigits+"%")
+		}
+		q = q.Where("("+cond+")", args...)
 	}
 	if f.ClassificationID != "" {
 		q = q.Where("classification_id = ?", f.ClassificationID)
-	}
-	if f.RecordType != "" {
-		q = q.Where("record_type = ?", f.RecordType)
 	}
 
 	var total int64
@@ -143,60 +133,57 @@ func (r *incidentDraftRepository) List(ctx context.Context, ownerID uuid.UUID, f
 		limit = 20
 	}
 
+	order := "updated_at DESC, id"
+	if f.Sort == "updated_asc" {
+		order = "updated_at ASC, id"
+	}
 	var drafts []models.IncidentDraft
-	err := q.Preload("Classification").Preload("Location").
-		Order("updated_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&drafts).Error
+	err := q.Omit("data").Preload("Classification").Preload("Location").
+		Order(order).Offset((page - 1) * limit).Limit(limit).Find(&drafts).Error
 	return drafts, total, err
 }
 
 func (r *incidentDraftRepository) Count(ctx context.Context, ownerID uuid.UUID) (int64, error) {
 	var n int64
-	err := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).Where("created_by = ? AND published_at IS NULL", ownerID).Count(&n).Error
+	err := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).Where("created_by = ?", ownerID).Count(&n).Error
 	return n, err
 }
 
-func (r *incidentDraftRepository) UpdateWithVersion(ctx context.Context, d *models.IncidentDraft, expectedVersion int, keep *bool) error {
+func (r *incidentDraftRepository) UpdateWithVersion(ctx context.Context, d *models.IncidentDraft, expectedVersion int) error {
+	now := time.Now()
 	updates := map[string]interface{}{
-		"title":             d.Title,
-		"source":            d.Source,
-		"lookup_value_ids":  d.LookupValueIDs,
+		"data":              d.Data,
 		"record_type":       d.RecordType,
 		"classification_id": d.ClassificationID,
 		"location_id":       d.LocationID,
-		"description":       d.Description,
-		"latitude":          d.Latitude,
-		"longitude":         d.Longitude,
-		"caller_info":       d.CallerInfo,
+		"caller_name":       d.CallerName,
+		"caller_phone":      d.CallerPhone,
+		"filled_fields":     d.FilledFields,
+		"required_fields":   d.RequiredFields,
+		"missing_fields":    d.MissingFields,
 		"version":           expectedVersion + 1,
-		"updated_at":        time.Now(),
+		"updated_at":        now,
 	}
-	if keep != nil {
-		updates["keep"] = *keep
-		d.Keep = *keep
-	}
-
 	res := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).
-		Where("id = ? AND created_by = ? AND version = ? AND published_at IS NULL AND published_incident_id IS NULL", d.ID, d.CreatedBy, expectedVersion).
+		Where("id = ? AND created_by = ? AND version = ?", d.ID, d.CreatedBy, expectedVersion).
 		Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		// Tell a missing/foreign draft, a published one and a stale version apart.
-		var cur models.IncidentDraft
-		if err := r.db.WithContext(ctx).Select("id", "published_at", "published_incident_id").
-			Where("id = ? AND created_by = ?", d.ID, d.CreatedBy).First(&cur).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrDraftNotFound
-			}
+		// Tell a missing/foreign draft from a stale version.
+		var n int64
+		if err := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).
+			Where("id = ? AND created_by = ?", d.ID, d.CreatedBy).Count(&n).Error; err != nil {
 			return err
 		}
-		if cur.PublishedAt != nil || cur.PublishedIncidentID != nil {
-			return ErrDraftPublished
+		if n == 0 {
+			return ErrDraftNotFound
 		}
 		return ErrDraftVersionConflict
 	}
 	d.Version = expectedVersion + 1
+	d.UpdatedAt = now
 	return nil
 }
 
@@ -227,33 +214,6 @@ func deleteAttachmentsForDrafts(tx *gorm.DB, draftIDs []uuid.UUID, paths *[]stri
 	return tx.Where("draft_id IN ?", draftIDs).Delete(&models.IncidentDraftAttachment{}).Error
 }
 
-func (r *incidentDraftRepository) SetPublishedIncident(ctx context.Context, id, ownerID, incidentID uuid.UUID) error {
-	res := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).
-		Where("id = ? AND created_by = ?", id, ownerID).
-		Update("published_incident_id", incidentID)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrDraftNotFound
-	}
-	return nil
-}
-
-func (r *incidentDraftRepository) MarkPublished(ctx context.Context, id, ownerID uuid.UUID) error {
-	now := time.Now()
-	res := r.db.WithContext(ctx).Model(&models.IncidentDraft{}).
-		Where("id = ? AND created_by = ?", id, ownerID).
-		Updates(map[string]interface{}{"published_at": now, "keep": false})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrDraftNotFound
-	}
-	return nil
-}
-
 func (r *incidentDraftRepository) PruneExpired(ctx context.Context, cutoff time.Time) (int64, []uuid.UUID, []string, error) {
 	var (
 		count int64
@@ -261,10 +221,10 @@ func (r *incidentDraftRepository) PruneExpired(ctx context.Context, cutoff time.
 		paths []string
 	)
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Lock the expired rows first so a concurrent edit or publish cannot slip between
-		// reading the attachment keys and deleting the drafts.
-		if err := tx.Model(&models.IncidentDraft{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("keep = ? AND updated_at < ?", false, cutoff).Pluck("id", &ids).Error; err != nil {
+		// Lock first so a concurrent save can't slip in between reading keys and deleting.
+		// SKIP LOCKED leaves a draft being published to that publish.
+		if err := tx.Model(&models.IncidentDraft{}).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("updated_at < ?", cutoff).Pluck("id", &ids).Error; err != nil {
 			return err
 		}
 		if len(ids) == 0 {
@@ -343,11 +303,8 @@ func (r *incidentDraftRepository) DeleteAttachment(ctx context.Context, draftID,
 	return nil
 }
 
-func (r *incidentDraftRepository) DeleteAttachmentsByID(ctx context.Context, ids []uuid.UUID) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&models.IncidentDraftAttachment{}).Error
+func (r *incidentDraftRepository) WithTx(tx *gorm.DB) IncidentDraftRepository {
+	return &incidentDraftRepository{db: tx}
 }
 
 func (r *incidentDraftRepository) Transaction(ctx context.Context, fn func(tx IncidentDraftRepository) error) error {

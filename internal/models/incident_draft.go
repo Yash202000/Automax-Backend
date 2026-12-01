@@ -1,8 +1,6 @@
 package models
 
 import (
-	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,44 +8,32 @@ import (
 	"gorm.io/gorm"
 )
 
-// IncidentDraft is a partially filled Create Incident form. It is not an incident:
-// no number, workflow, assignment or notification. Publishing only stamps PublishedAt;
-// a user delete and the expiry prune hard-delete the row.
+// IncidentDraft is a Create Incident form saved for later. It is not an incident and never
+// shows in incident lists. Only the owner can see it; rows are hard-deleted.
 type IncidentDraft struct {
 	ID          uuid.UUID `gorm:"type:uuid;primary_key" json:"id"`
 	DraftNumber string    `gorm:"size:20;uniqueIndex;not null" json:"draft_number"`
+	RecordType  string    `gorm:"size:20;not null;default:'incident';index" json:"record_type"`
 
-	// One column per form field (see IncidentDraftPayload); none are required.
-	Title            string          `gorm:"size:200" json:"title"`
-	Source           string          `gorm:"size:100" json:"source"`
-	LookupValueIDs   datatypes.JSON  `gorm:"type:jsonb" json:"lookup_value_ids"` // JSON array of uuid strings
+	// Data is the Create Incident body; only format and length rules apply on save.
+	Data datatypes.JSON `gorm:"type:jsonb;not null;default:'{}'" json:"data"`
+
+	// Copied from Data on save for listing and search.
 	ClassificationID *uuid.UUID      `gorm:"type:uuid;index" json:"classification_id"`
 	Classification   *Classification `gorm:"foreignKey:ClassificationID" json:"classification,omitempty"`
 	LocationID       *uuid.UUID      `gorm:"type:uuid" json:"location_id"`
 	Location         *Location       `gorm:"foreignKey:LocationID" json:"location,omitempty"`
-	// RecordType is incident|request|complaint|query; drafts of every type share this table.
-	RecordType  string   `gorm:"size:20;not null;default:'incident';index" json:"record_type"`
-	Description string   `gorm:"type:text" json:"description"`
-	Latitude    *float64 `gorm:"type:decimal(10,8)" json:"latitude"`
-	Longitude   *float64 `gorm:"type:decimal(11,8)" json:"longitude"`
-	// CallerInfo is a CallerInfo JSON object: names, phone and alternate mobile.
-	CallerInfo datatypes.JSON `gorm:"type:jsonb" json:"caller_info"`
+	CallerName       string          `gorm:"size:200" json:"caller_name"`
+	CallerPhone      string          `gorm:"size:20" json:"caller_phone"`
+
+	// Completion is computed by the form; publish still runs the full checks.
+	FilledFields   int            `gorm:"not null;default:0" json:"filled_fields"`
+	RequiredFields int            `gorm:"not null;default:0" json:"required_fields"`
+	MissingFields  datatypes.JSON `gorm:"type:jsonb" json:"missing_fields"` // JSON array of field labels
 
 	CreatedBy uuid.UUID `gorm:"type:uuid;not null;index:idx_incident_drafts_owner_updated,priority:1" json:"created_by"`
-
-	// Version is the optimistic-lock counter; a stale update gets 409.
+	// Version is the optimistic-lock counter; a stale save gets 409.
 	Version int `gorm:"not null;default:1" json:"version"`
-	// Keep exempts the draft from the expiry prune.
-	Keep bool `gorm:"not null;default:false" json:"keep"`
-
-	// PublishedAt is set when the draft becomes an incident. A published draft is read-only
-	// (no update, no attachment upload) and drops out of the list and badge count until the
-	// prune removes it. Delete and prune always remove the row for good.
-	PublishedAt *time.Time `gorm:"index" json:"published_at"`
-	// PublishedIncidentID is saved the moment publish creates the incident. While it is set
-	// the draft is locked against edits, and a second publish only moves the attachments
-	// that are still on the draft instead of creating another incident.
-	PublishedIncidentID *uuid.UUID `gorm:"type:uuid;index" json:"published_incident_id"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `gorm:"index;index:idx_incident_drafts_owner_updated,priority:2,sort:desc" json:"updated_at"`
@@ -60,83 +46,20 @@ func (d *IncidentDraft) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// ToPayload rebuilds the form payload from the draft's columns.
-func (d *IncidentDraft) ToPayload() IncidentDraftPayload {
-	p := IncidentDraftPayload{
-		Title:       d.Title,
-		Description: d.Description,
-		Source:      d.Source,
-		RecordType:  d.RecordType,
-		Latitude:    d.Latitude,
-		Longitude:   d.Longitude,
-	}
-	idStr := func(u *uuid.UUID) *string {
-		if u == nil {
-			return nil
-		}
-		s := u.String()
-		return &s
-	}
-	p.ClassificationID = idStr(d.ClassificationID)
-	p.LocationID = idStr(d.LocationID)
-	var ci CallerInfo
-	_ = json.Unmarshal(d.CallerInfo, &ci)
-	p.CallerFirstName, p.CallerMiddleName, p.CallerLastName = ci.FirstName, ci.MiddleName, ci.LastName
-	p.CallerPhone, p.AlternateMobileNumber = ci.Phone, ci.AlternateMobileNumber
-	_ = json.Unmarshal(d.LookupValueIDs, &p.LookupValueIDs)
-	return p
+// IncidentDraftCompletion is the "x of y required fields" the form reports on save.
+type IncidentDraftCompletion struct {
+	Filled   int      `json:"filled" validate:"min=0,max=500"`
+	Required int      `json:"required" validate:"min=0,max=500,gtefield=Filled"`
+	Missing  []string `json:"missing" validate:"omitempty,max=100,dive,max=200"`
 }
 
-// CallerInfo is what the caller_info jsonb column stores: the flat caller_* payload
-// fields grouped as one object. On publish the names are joined into ReporterName,
-// Phone becomes ReporterPhone and AlternateMobileNumber AlternateMobile.
-type CallerInfo struct {
-	FirstName             string `json:"first_name"`
-	MiddleName            string `json:"middle_name"`
-	LastName              string `json:"last_name"`
-	Phone                 string `json:"phone"`
-	AlternateMobileNumber string `json:"alternate_mobile_number"`
-}
-
-// FullName joins the non-empty name parts with single spaces.
-func (c CallerInfo) FullName() string {
-	parts := make([]string, 0, 3)
-	for _, p := range []string{c.FirstName, c.MiddleName, c.LastName} {
-		if p = strings.TrimSpace(p); p != "" {
-			parts = append(parts, p)
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-// IncidentDraftPayload mirrors IncidentCreateRequest, but only format and length
-// rules apply: nothing is required.
-type IncidentDraftPayload struct {
-	Title            string   `json:"title" validate:"omitempty,max=200"`
-	Description      string   `json:"description" validate:"omitempty,max=1000"`
-	ClassificationID *string  `json:"classification_id" validate:"omitempty,uuid"`
-	Source           string   `json:"source" validate:"omitempty,max=100"`
-	LocationID       *string  `json:"location_id" validate:"omitempty,uuid"`
-	Latitude         *float64 `json:"latitude" validate:"omitempty,min=-90,max=90"`
-	Longitude        *float64 `json:"longitude" validate:"omitempty,min=-180,max=180"`
-	CallerFirstName  string   `json:"caller_first_name" validate:"omitempty,max=100"`
-	CallerMiddleName string   `json:"caller_middle_name" validate:"omitempty,max=100"`
-	CallerLastName   string   `json:"caller_last_name" validate:"omitempty,max=100"`
-	// CallerPhone becomes ReporterPhone on publish.
-	CallerPhone           string   `json:"caller_phone" validate:"omitempty,max=20"`
-	AlternateMobileNumber string   `json:"caller_alternate_mobile_number" validate:"omitempty,mobile,max=20"`
-	LookupValueIDs        []string `json:"lookup_value_ids,omitempty" validate:"omitempty,dive,uuid"`
-	RecordType            string   `json:"record_type" validate:"omitempty,oneof=incident request complaint query"`
-}
-
-// IncidentDraftSaveRequest is the body for create and (full-replace) update.
+// IncidentDraftSaveRequest is the body of create and update (a full replace).
 type IncidentDraftSaveRequest struct {
-	IncidentDraftPayload
-
+	// Data is the Create Incident body. Required rules are skipped; formats still apply.
+	Data       IncidentCreateRequest    `json:"data"`
+	Completion *IncidentDraftCompletion `json:"completion"`
 	// Version is required on update and must match the stored version.
 	Version int `json:"version" validate:"omitempty,min=0"`
-	// Keep marks the draft as exempt from expiry. Nil leaves it unchanged on update.
-	Keep *bool `json:"keep"`
 	// ClientRequestID makes the first save idempotent against double submits.
 	ClientRequestID string `json:"client_request_id" validate:"omitempty,max=100"`
 }
@@ -145,62 +68,68 @@ type IncidentDraftSaveRequest struct {
 type IncidentDraftFilter struct {
 	Search           string `query:"search" json:"search" validate:"omitempty,max=100"`
 	ClassificationID string `query:"classification_id" json:"classification_id" validate:"omitempty,uuid"`
-	RecordType       string `query:"record_type" json:"record_type" validate:"omitempty,oneof=incident request complaint query"`
-	Page             int    `query:"page" json:"page" validate:"omitempty,min=1"`
-	Limit            int    `query:"limit" json:"limit" validate:"omitempty,min=1,max=100"`
+	// Sort: "updated_desc" (default, newest first) or "updated_asc".
+	Sort  string `query:"sort" json:"sort" validate:"omitempty,oneof=updated_desc updated_asc"`
+	Page  int    `query:"page" json:"page" validate:"omitempty,min=1"`
+	Limit int    `query:"limit" json:"limit" validate:"omitempty,min=1,max=100"`
 }
 
-// IncidentDraftResponse is the single-draft API shape.
+// IncidentDraftCompletionResponse is the completion shown on the list and the form.
+type IncidentDraftCompletionResponse struct {
+	Filled   int      `json:"filled"`
+	Required int      `json:"required"`
+	Missing  []string `json:"missing"`
+}
+
+// IncidentDraftResponse is one draft, with the form data to refill the Create form.
 type IncidentDraftResponse struct {
-	ID          uuid.UUID `json:"id"`
-	DraftNumber string    `json:"draft_number"`
-	Version     int       `json:"version"`
-	Keep        bool      `json:"keep"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	// PublishedAt is non-nil once the draft became an incident; it can no longer be edited.
-	PublishedAt *time.Time `json:"published_at"`
-	// PublishedIncidentID is set once an incident exists; the draft stays listed until every
-	// attachment has moved to it.
-	PublishedIncidentID *uuid.UUID `json:"published_incident_id"`
-
-	// The form fields, flattened into the response so the UI can refill the form.
-	IncidentDraftPayload
-
-	FilledFields   int  `json:"filled_fields"`
-	RequiredFields int  `json:"required_fields"`
-	DaysToExpiry   *int `json:"days_to_expiry,omitempty"`
+	ID           uuid.UUID                         `json:"id"`
+	DraftNumber  string                            `json:"draft_number"`
+	RecordType   string                            `json:"record_type"`
+	Version      int                               `json:"version"`
+	Data         IncidentCreateRequest             `json:"data"`
+	Completion   IncidentDraftCompletionResponse   `json:"completion"`
+	Attachments  []IncidentDraftAttachmentResponse `json:"attachments"`
+	CreatedAt    time.Time                         `json:"created_at"`
+	UpdatedAt    time.Time                         `json:"updated_at"`
+	ExpiresAt    *time.Time                        `json:"expires_at"`
+	DaysToExpiry *int                              `json:"days_to_expiry"` // set only inside the warning window
 }
 
-// IncidentDraftListItem is one row of the My Drafts list.
+// IncidentDraftListItem is one row of My Drafts.
 type IncidentDraftListItem struct {
-	ID               uuid.UUID  `json:"id"`
-	DraftNumber      string     `json:"draft_number"`
-	RecordType       string     `json:"record_type"`
-	ClassificationID *uuid.UUID `json:"classification_id"`
-	ClassName        string     `json:"classification_name"`
-	ClassNameAr      string     `json:"classification_name_ar"`
-	LocationID       *uuid.UUID `json:"location_id"`
-	LocationName     string     `json:"location_name"`
-	LocationNameAr   string     `json:"location_name_ar"`
-	Description      string     `json:"description"`
-	Latitude         *float64   `json:"latitude"`
-	Longitude        *float64   `json:"longitude"`
-	CallerName       string     `json:"caller_name"`
-	CallerPhone      string     `json:"caller_phone"` // masked
-	Keep             bool       `json:"keep"`
-	Version          int        `json:"version"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                   uuid.UUID                       `json:"id"`
+	DraftNumber          string                          `json:"draft_number"`
+	RecordType           string                          `json:"record_type"`
+	ClassificationID     *uuid.UUID                      `json:"classification_id"`
+	ClassificationName   string                          `json:"classification_name"`
+	ClassificationNameAr string                          `json:"classification_name_ar"`
+	LocationID           *uuid.UUID                      `json:"location_id"`
+	LocationName         string                          `json:"location_name"`
+	LocationNameAr       string                          `json:"location_name_ar"`
+	CallerName           string                          `json:"caller_name"`
+	CallerPhone          string                          `json:"caller_phone"` // masked
+	Completion           IncidentDraftCompletionResponse `json:"completion"`
+	Version              int                             `json:"version"`
+	CreatedAt            time.Time                       `json:"created_at"`
+	UpdatedAt            time.Time                       `json:"updated_at"`
+	ExpiresAt            *time.Time                      `json:"expires_at"`
+	DaysToExpiry         *int                            `json:"days_to_expiry"`
+}
 
-	FilledFields   int  `json:"filled_fields"`
-	RequiredFields int  `json:"required_fields"`
-	DaysToExpiry   *int `json:"days_to_expiry,omitempty"`
+// IncidentDraftSettings are the admin-editable draft settings, with env defaults.
+type IncidentDraftSettings struct {
+	// TTLDays: a draft not saved for this many days is deleted. 0 disables expiry.
+	TTLDays int `json:"ttl_days"`
+	// ExpiryWarnDays: "Expires in X days" shows within this many days of expiry.
+	ExpiryWarnDays  int `json:"expiry_warn_days"`
+	AutoSaveSeconds int `json:"autosave_seconds"`
 }
 
 // IncidentDraftAttachment is a file uploaded to a draft. It is separate from
-// IncidentAttachment, which needs an incident. On publish the rows move to
-// incident_attachments pointing at the same stored object; on delete or expiry both
-// the row and the object go. Rows are hard-deleted.
+// IncidentAttachment, which needs an incident. On publish each row becomes an incident
+// attachment pointing at the same stored object; on delete or expiry the row and the
+// object go. Rows are hard-deleted.
 type IncidentDraftAttachment struct {
 	ID      uuid.UUID `gorm:"type:uuid;primary_key" json:"id"`
 	DraftID uuid.UUID `gorm:"type:uuid;index;not null" json:"draft_id"` // no FK: cleaned up by the draft repository
