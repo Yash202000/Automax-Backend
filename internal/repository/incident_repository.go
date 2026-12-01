@@ -775,9 +775,11 @@ func (r *incidentRepository) GenerateQueryNumber(ctx context.Context) (string, e
 	year := time.Now().Year()
 	prefix := fmt.Sprintf("QRY-%d-", year)
 	var maxNumber *string
+	// Unscoped() to include soft-deleted rows in the MAX calculation
+	// Order by length first so legacy short numbers don't outrank wider ones in a plain text MAX.
 	err := r.db.WithContext(ctx).Unscoped().Model(&models.Incident{}).
-		Select("MAX(incident_number)").
-		Where("incident_number LIKE ?", prefix+"%").
+		Select("incident_number").Where("incident_number LIKE ?", prefix+"%").
+		Order("length(incident_number) DESC, incident_number DESC").Limit(1).
 		Scan(&maxNumber).Error
 	if err != nil {
 		return "", err
