@@ -295,9 +295,11 @@ func FillTemplateVariables(current, bodyEN, bodyAR string) string {
 // names still used by the message keep their stored position, new placeholders are appended in
 // message order, and names no longer used are removed. An empty or unreadable stored list, or a
 // message with no placeholders, falls back to FillTemplateVariables behaviour.
+// The stored list is read with ParseTemplateVariables, the same reader the SMS send uses, so every supported
+// format (JSON array, or comma / semicolon / newline separated) keeps its order.
 func mergeTemplateVariables(current, bodyEN, bodyAR string) string {
-	var stored []string
-	if strings.TrimSpace(current) == "" || json.Unmarshal([]byte(current), &stored) != nil || len(stored) == 0 {
+	stored := ParseTemplateVariables(current)
+	if len(stored) == 0 {
 		return FillTemplateVariables("", bodyEN, bodyAR)
 	}
 	var fromBody []string
