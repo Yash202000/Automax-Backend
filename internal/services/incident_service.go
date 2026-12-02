@@ -1071,7 +1071,7 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 				&reporterID, &incident.ID,
 			)
 			if err != nil {
-				log.Printf("[IncidentService] IVR SMS failed for incident %s to %s: %v", incident.IncidentNumber, maskMobile(req.ReporterPhone), err)
+				log.Printf("[IncidentService] IVR SMS failed for incident %s to %s: %v", incident.IncidentNumber, pkgutils.MaskContact(req.ReporterPhone), err)
 			} else {
 				sent = append(sent, "SMS")
 			}
@@ -6632,8 +6632,8 @@ func (s *incidentService) UpdateClosedIncidentSummary(
 }
 
 // SendNotBelongClosureSMS sends an SMS to the citizen when an incident is closed via a "Not Belong" transition.
-// It renders the DB template INCIDENT_CLOSURE_NOT_BELONG_SMS (language of the logged-in user) when available,
-// falling back to a hardcoded English message if the notification service is not wired in.
+// It renders the DB template INCIDENT_CLOSURE_NOT_BELONG_SMS (language of the logged-in user); nothing is sent
+// if that template does not exist.
 func (s *incidentService) SendNotBelongClosureSMS(
 	ctx context.Context,
 	incident *models.Incident,
@@ -6694,7 +6694,7 @@ func (s *incidentService) SendNotBelongClosureSMS(
 		if err != nil {
 			log.Printf("[SMS] flow=not_belong: Template send failed for incident %s: %v", incident.IncidentNumber, err)
 		} else {
-			log.Printf("[SMS] flow=not_belong: Sent via template to %s for incident %s", maskMobile(mobile), incident.IncidentNumber)
+			log.Printf("[SMS] flow=not_belong: Sent via template to %s for incident %s", pkgutils.MaskContact(mobile), incident.IncidentNumber)
 		}
 		return
 	}
@@ -6703,7 +6703,7 @@ func (s *incidentService) SendNotBelongClosureSMS(
 }
 
 // sendConvertToRequestSMS sends an SMS to the citizen when an incident is converted to a request.
-// It sends via the active convert_to_request SMS template (seeded default: INC_TO_REQ_SMS).
+// It sends via the active convert_to_request SMS template (for example INC_TO_REQ_SMS).
 func (s *incidentService) sendConvertToRequestSMS(ctx context.Context, incident *models.Incident, requestNumber string, userID uuid.UUID) {
 	mobile := incident.CreatedByMobile
 	if mobile == "" && incident.ReporterID != nil {
@@ -6737,9 +6737,9 @@ func (s *incidentService) sendConvertToRequestSMS(ctx context.Context, incident 
 			[]string{mobile}, vars, &userID, incident.ID,
 		)
 		if err != nil {
-			log.Printf("[SMS] flow=convert_to_request: No active templates found for incident %s, falling back to hardcoded: %v", incident.IncidentNumber, err)
+			log.Printf("[SMS] flow=convert_to_request: No active convert_to_request SMS template found for incident %s: %v", incident.IncidentNumber, err)
 		} else {
-			log.Printf("[SMS] flow=convert_to_request: Sent via template(s) to %s for incident %s", maskMobile(mobile), incident.IncidentNumber)
+			log.Printf("[SMS] flow=convert_to_request: Sent via template(s) to %s for incident %s", pkgutils.MaskContact(mobile), incident.IncidentNumber)
 			return
 		}
 	}
@@ -6747,7 +6747,7 @@ func (s *incidentService) sendConvertToRequestSMS(ctx context.Context, incident 
 }
 
 // SendMissingInfoClosureSMS sends an SMS to the citizen when an incident is closed via a "Missing Incident Information" transition.
-// Sends via active templates with action_type=missing_info (seeded default: INCIDENT_MISSING_INFO_SMS).
+// Sends via active templates with action_type=missing_info (for example INCIDENT_MISSING_INFO_SMS).
 func (s *incidentService) SendMissingInfoClosureSMS(
 	ctx context.Context,
 	incident *models.Incident,
@@ -6756,7 +6756,7 @@ func (s *incidentService) SendMissingInfoClosureSMS(
 	userID uuid.UUID,
 ) {
 	mobile := citizenMobile
-	log.Printf("[SMS] flow=missing_info: citizenMobile=%s reporterID=%v for incident %s", maskMobile(citizenMobile), reporterID, incident.IncidentNumber)
+	log.Printf("[SMS] flow=missing_info: citizenMobile=%s reporterID=%v for incident %s", pkgutils.MaskContact(citizenMobile), reporterID, incident.IncidentNumber)
 	if mobile == "" && reporterID != nil {
 		roles, err := s.userRepo.GetUserRoles(ctx, *reporterID)
 		if err == nil {
@@ -6770,7 +6770,7 @@ func (s *incidentService) SendMissingInfoClosureSMS(
 			if isCitizen {
 				if reporter, err := s.userRepo.FindByID(ctx, *reporterID); err == nil {
 					mobile = reporter.Phone
-					log.Printf("[SMS] flow=missing_info: resolved citizen mobile from reporter: %s", maskMobile(mobile))
+					log.Printf("[SMS] flow=missing_info: resolved citizen mobile from reporter: %s", pkgutils.MaskContact(mobile))
 				}
 			} else {
 				log.Printf("[SMS] flow=missing_info: reporter is not a citizen, skipping phone lookup")
@@ -6782,7 +6782,7 @@ func (s *incidentService) SendMissingInfoClosureSMS(
 		return
 	}
 
-	log.Printf("[SMS] flow=missing_info: targeting mobile=%s for incident %s", maskMobile(mobile), incident.IncidentNumber)
+	log.Printf("[SMS] flow=missing_info: targeting mobile=%s for incident %s", pkgutils.MaskContact(mobile), incident.IncidentNumber)
 	vars := BuildIncidentVariables(incident, nil, nil)
 
 	if s.notificationService != nil {
@@ -6793,7 +6793,7 @@ func (s *incidentService) SendMissingInfoClosureSMS(
 		if err != nil {
 			log.Printf("[SMS] flow=missing_info: SMS not sent for incident %s (check that an active missing_info SMS template exists): %v", incident.IncidentNumber, err)
 		} else {
-			log.Printf("[SMS] flow=missing_info: Sent via template to %s for incident %s", maskMobile(mobile), incident.IncidentNumber)
+			log.Printf("[SMS] flow=missing_info: Sent via template to %s for incident %s", pkgutils.MaskContact(mobile), incident.IncidentNumber)
 		}
 		return
 	}
