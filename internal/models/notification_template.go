@@ -396,6 +396,7 @@ type NotificationTemplateResponse struct {
 	SubjectAR          string     `json:"subject_ar,omitempty"`
 	BodyAR             string     `json:"body_ar,omitempty"`
 	Variables          string     `json:"variables,omitempty"`
+	VariableDefaults   string     `json:"variable_defaults,omitempty"`
 	ProviderTemplateID string     `json:"provider_template_id"`
 	TransitionID       *uuid.UUID `json:"transition_id,omitempty"`
 	IsActive           bool       `json:"is_active"`
@@ -416,6 +417,7 @@ func ToNotificationTemplateResponse(t *NotificationTemplate) NotificationTemplat
 		SubjectAR:          t.SubjectAR,
 		BodyAR:             t.BodyAR,
 		Variables:          t.Variables,
+		VariableDefaults:   t.VariableDefaults,
 		ProviderTemplateID: t.ProviderTemplateID,
 		TransitionID:       t.TransitionID,
 		IsActive:           t.IsActive,
