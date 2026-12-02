@@ -70,14 +70,6 @@ func (h *IncidentHandler) SetNotificationService(svc *services.NotificationServi
 	h.notificationService = svc
 }
 
-// maskMobileForLog keeps only the last 3 digits so logs never carry a full phone number.
-func maskMobileForLog(m string) string {
-	if len(m) <= 3 {
-		return "***"
-	}
-	return strings.Repeat("*", len(m)-3) + m[len(m)-3:]
-}
-
 // SetIvrSmsLinkRepo wires in the IvrSmsLinkRepository for SMS link lifecycle management.
 func (h *IncidentHandler) SetIvrSmsLinkRepo(repo repository.IvrSmsLinkRepository) {
 	h.ivrSmsLinkRepo = repo
@@ -2566,9 +2558,9 @@ func (h *IncidentHandler) RequestCitizenInfo(c *fiber.Ctx) error {
 	status := "sent"
 	if smsErr != nil {
 		status = "failed"
-		log.Printf("REQUEST-INFO-SMS: Failed for incident %s to %s: %v", incident.IncidentNumber, maskMobileForLog(mobile), smsErr)
+		log.Printf("REQUEST-INFO-SMS: Failed for incident %s to %s: %v", incident.IncidentNumber, utils.MaskContact(mobile), smsErr)
 	} else {
-		log.Printf("REQUEST-INFO-SMS: Sent via template to %s for incident %s", maskMobileForLog(mobile), incident.IncidentNumber)
+		log.Printf("REQUEST-INFO-SMS: Sent via template to %s for incident %s", utils.MaskContact(mobile), incident.IncidentNumber)
 	}
 
 	// Track IVR SMS link: deactivate old links, create new record.
