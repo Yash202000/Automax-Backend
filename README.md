@@ -162,6 +162,14 @@ FRONTEND_URL=
    go run ./cmd/server/main.go
    ```
 
+   Or, with auto-restart on every code change (no install needed, the
+   [Air](https://github.com/air-verse/air) version is pinned in `go.mod`):
+   ```bash
+   go tool air
+   ```
+   It rebuilds into `tmp/` (git-ignored) using `.air.toml` and restarts the
+   server whenever a `.go` file or `.env` changes. Stop with Ctrl+C.
+
 ### Using Docker
 
 1. **Build and run all services**
