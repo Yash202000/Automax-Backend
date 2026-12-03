@@ -1031,6 +1031,10 @@ type IncidentDetailResponse struct {
 	Attachments       []IncidentAttachmentResponse `json:"attachments,omitempty"`
 	TransitionHistory []TransitionHistoryResponse  `json:"transition_history,omitempty"`
 	SourceIncidents   []IncidentResponse           `json:"source_incidents,omitempty"` // For bulk-converted requests
+	// Linked call recording; set only if the user can see the call in Call History (Nazaha).
+	CallLogID        *uuid.UUID `json:"call_log_id,omitempty"`
+	HasCallRecording bool       `json:"has_call_recording"`
+	CallDuration     int        `json:"call_duration,omitempty"`
 }
 
 type IncidentCommentResponse struct {
