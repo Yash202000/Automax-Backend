@@ -1288,11 +1288,20 @@ func (s *incidentService) canSeeCallLog(ctx context.Context, callLogID uuid.UUID
 	if user.HasPermission("call-logs:view_all") {
 		return true
 	}
+	// Same participant filter as the Call History list (callLogRepository.ListSummary).
 	var n int64
-	err = s.db.WithContext(ctx).Table("call_participants AS cp").
-		Joins(`JOIN users u ON cp.phone_number = u.phone OR cp.phone_number IN (
-			SELECT ea.extension FROM extension_assignments ea WHERE ea.user_id = u.id)`).
-		Where("cp.call_log_id = ? AND u.id = ?", callLogID, userID).
+	err = s.db.WithContext(ctx).Model(&models.CallLog{}).
+		Where("id = ?", callLogID).
+		Where(
+			`id IN (
+				SELECT cp.call_log_id FROM call_participants cp
+				JOIN users u ON cp.phone_number = u.phone OR cp.phone_number IN (
+					SELECT ea.extension FROM extension_assignments ea WHERE ea.user_id = u.id
+				)
+				WHERE u.id = ?
+			)`,
+			userID,
+		).
 		Count(&n).Error
 	if err != nil {
 		log.Printf("[Incident] call recording scope: participant check call_log=%s: %v", callLogID, err)
