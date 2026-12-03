@@ -1199,6 +1199,7 @@ func (s *incidentService) GetIncident(ctx context.Context, id uuid.UUID) (*model
 	resp := models.ToIncidentDetailResponse(incident)
 
 	if s.cfg.IsNazaha() {
+		s.stampCallRecording(ctx, incident, &resp)
 		previous, err := s.incidentRepo.ListPreviousReports(ctx, incident.ID)
 		if err != nil {
 			return nil, err
@@ -1229,6 +1230,75 @@ func (s *incidentService) GetIncident(ctx context.Context, id uuid.UUID) (*model
 	}
 
 	return &resp, nil
+}
+
+// stampCallRecording sets the linked call's recording fields; errors only hide them.
+func (s *incidentService) stampCallRecording(ctx context.Context, incident *models.Incident, resp *models.IncidentDetailResponse) {
+	if incident.CallUuid == nil || strings.TrimSpace(*incident.CallUuid) == "" {
+		return
+	}
+	var callLog models.CallLog
+	err := s.db.WithContext(ctx).Preload("Attachments").
+		Where("call_uuid = ?", strings.TrimSpace(*incident.CallUuid)).
+		First(&callLog).Error
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[Incident] call recording lookup failed incident=%s: %v", incident.ID, err)
+		}
+		return
+	}
+	if !s.canSeeCallLog(ctx, callLog.ID) {
+		return
+	}
+	resp.CallLogID = &callLog.ID
+	resp.HasCallRecording = HasRecording(&callLog)
+	resp.CallDuration = callLogDuration(&callLog)
+}
+
+// callLogDuration prefers Cintrix's duration_seconds (in meta), else end - start.
+func callLogDuration(cl *models.CallLog) int {
+	var meta struct {
+		DurationSeconds int `json:"duration_seconds"`
+	}
+	if len(cl.Meta) > 0 && json.Unmarshal(cl.Meta, &meta) == nil && meta.DurationSeconds > 0 {
+		return meta.DurationSeconds
+	}
+	if cl.StartAt != nil && cl.EndAt != nil {
+		if secs := int(cl.EndAt.Sub(*cl.StartAt).Seconds()); secs > 0 {
+			return secs
+		}
+	}
+	return 0
+}
+
+// canSeeCallLog mirrors Call History: call-logs:view, plus view_all or being on the call.
+func (s *incidentService) canSeeCallLog(ctx context.Context, callLogID uuid.UUID) bool {
+	userID, ok := ctx.Value(constants.ContextKeys.UserID).(uuid.UUID)
+	if !ok || userID == uuid.Nil {
+		return false
+	}
+	user, err := s.userRepo.FindByIDWithPermissions(ctx, userID)
+	if err != nil {
+		log.Printf("[Incident] call recording scope: load user %s: %v", userID, err)
+		return false
+	}
+	if !user.HasPermission("call-logs:view") {
+		return false
+	}
+	if user.HasPermission("call-logs:view_all") {
+		return true
+	}
+	var n int64
+	err = s.db.WithContext(ctx).Table("call_participants AS cp").
+		Joins(`JOIN users u ON cp.phone_number = u.phone OR cp.phone_number IN (
+			SELECT ea.extension FROM extension_assignments ea WHERE ea.user_id = u.id)`).
+		Where("cp.call_log_id = ? AND u.id = ?", callLogID, userID).
+		Count(&n).Error
+	if err != nil {
+		log.Printf("[Incident] call recording scope: participant check call_log=%s: %v", callLogID, err)
+		return false
+	}
+	return n > 0
 }
 
 func (s *incidentService) FindByIDWithLast6DigitValidation(ctx context.Context, id uuid.UUID, last6Digits string) (*models.IncidentResponse, error) {
