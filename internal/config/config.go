@@ -33,6 +33,7 @@ type Config struct {
 	AIQuality                   AIQualityConfig
 	Nasaq                       NasaqConfig
 	AutoAssign                  AutoAssignConfig
+	IncidentDraft               IncidentDraftConfig
 	GoalManagement              GoalManagementConfig
 	License                     LicenseConfig
 	Integration                 IntegrationConfig
@@ -197,6 +198,20 @@ type AutoAssignConfig struct {
 	StateCode string
 	// IntervalMinutes controls how often the monitor sweeps (default 5). env: AUTO_ASSIGN_INTERVAL_MINUTES
 	IntervalMinutes int
+}
+
+// IncidentDraftConfig holds incident draft defaults; admins can override them at runtime.
+type IncidentDraftConfig struct {
+	// TTLDays is how long an untouched draft lives (0 = never).
+	TTLDays int
+	// ExpiryWarnDays is the window in which the list reports days_to_expiry (default 7). env: INCIDENT_DRAFT_EXPIRY_WARN_DAYS
+	ExpiryWarnDays int
+	// AutoSaveSeconds is how often the form auto-saves a draft with unsaved changes (default 60).
+	// env: INCIDENT_DRAFT_AUTOSAVE_SECONDS
+	AutoSaveSeconds int
+	// PruneIntervalMinutes controls how often the prune runs (default 1440, daily; it also runs at
+	// startup). env: INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES
+	PruneIntervalMinutes int
 }
 
 type GoalManagementConfig struct {
@@ -546,6 +561,12 @@ func Load() *Config {
 		AutoAssign: AutoAssignConfig{
 			StateCode:       getEnv("AUTO_ASSIGN_STATE_CODE", ""),
 			IntervalMinutes: getEnvAsInt("AUTO_ASSIGN_INTERVAL_MINUTES", 5),
+		},
+		IncidentDraft: IncidentDraftConfig{
+			TTLDays:              getEnvAsInt("INCIDENT_DRAFT_TTL_DAYS", 30),
+			ExpiryWarnDays:       getEnvAsInt("INCIDENT_DRAFT_EXPIRY_WARN_DAYS", 7),
+			AutoSaveSeconds:      getEnvAsInt("INCIDENT_DRAFT_AUTOSAVE_SECONDS", 60),
+			PruneIntervalMinutes: getEnvAsInt("INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES", 1440),
 		},
 		GoalManagement: GoalManagementConfig{
 			Enabled: getEnvAsBool("GOAL_MANAGEMENT", false),

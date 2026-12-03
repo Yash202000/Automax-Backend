@@ -146,6 +146,8 @@ type IncidentService interface {
 	SetReadyToCloseService(rtcService ReadyToCloseService)
 	// SetNotificationService wires in the NotificationService (called post-construction).
 	SetNotificationService(ns *NotificationService)
+	// SetDraftRepository enables publishing drafts.
+	SetDraftRepository(repo repository.IncidentDraftRepository)
 
 	// Revisions
 	ListRevisions(ctx context.Context, incidentID uuid.UUID, filter *models.IncidentRevisionFilter) ([]models.IncidentRevisionResponse, int64, error)
@@ -192,6 +194,7 @@ type incidentService struct {
 	roleRepo                repository.RoleRepository
 	storage                 *storage.MinIOStorage
 	db                      *gorm.DB
+	draftRepo               repository.IncidentDraftRepository
 	wsHub                   *WSHub
 	readyToCloseService     ReadyToCloseService
 	notificationService     *NotificationService
@@ -249,6 +252,11 @@ func (s *incidentService) SetReadyToCloseService(rtcService ReadyToCloseService)
 }
 
 // SetNotificationService wires the NotificationService into the incident service.
+// SetDraftRepository lets CreateIncident publish a draft.
+func (s *incidentService) SetDraftRepository(repo repository.IncidentDraftRepository) {
+	s.draftRepo = repo
+}
+
 func (s *incidentService) SetNotificationService(ns *NotificationService) {
 	s.notificationService = ns
 }
@@ -494,6 +502,58 @@ func validateIncidentFormRequiredFields(ctx context.Context, workflow *models.Wo
 		fieldErrors["cooperation_status"] = i18n.T(ctx, "cooperation_status_required")
 	}
 	return fieldErrors
+}
+
+// insertIncident inserts the incident. When publishing, the insert, attachment move and draft
+// delete share one transaction, so a second publish finds the draft gone and rolls back.
+func (s *incidentService) insertIncident(ctx context.Context, incident *models.Incident, req *models.IncidentCreateRequest, draftOwnerID uuid.UUID) ([]models.IncidentAttachment, error) {
+	if req.DraftID == "" || s.draftRepo == nil {
+		return nil, s.incidentRepo.Create(ctx, incident)
+	}
+	draftID, err := uuid.Parse(req.DraftID)
+	if err != nil {
+		return nil, repository.ErrDraftNotFound
+	}
+	var moved []models.IncidentAttachment
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		incidents := s.incidentRepo.WithTx(tx)
+		drafts := s.draftRepo.WithTx(tx)
+		if err := incidents.Create(ctx, incident); err != nil {
+			return err
+		}
+		// Lock first so an upload to this draft cannot slip in between listing and deleting.
+		if _, err := drafts.FindByIDForUpdate(ctx, draftID, draftOwnerID); err != nil {
+			return err
+		}
+		atts, err := drafts.ListAttachments(ctx, draftID)
+		if err != nil {
+			return err
+		}
+		// The stored files stay; they now belong to the incident.
+		if _, err := drafts.Delete(ctx, draftID, draftOwnerID); err != nil {
+			return err
+		}
+		moved = make([]models.IncidentAttachment, 0, len(atts))
+		for _, a := range atts {
+			att := models.IncidentAttachment{
+				IncidentID:   incident.ID,
+				FileName:     a.FileName,
+				FileSize:     a.FileSize,
+				MimeType:     a.MimeType,
+				FilePath:     a.FilePath,
+				UploadedByID: a.UploadedByID,
+			}
+			if err := incidents.CreateAttachment(ctx, &att); err != nil {
+				return err
+			}
+			moved = append(moved, att)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return moved, nil
 }
 
 func (s *incidentService) CreateIncident(ctx context.Context, req *models.IncidentCreateRequest, reporterID uuid.UUID) (*models.IncidentResponse, error) {
@@ -916,8 +976,10 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 
 	// Retry logic for duplicate key errors (race condition on incident_number)
 	maxRetries := 3
+	var draftAttachments []models.IncidentAttachment
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		if err := s.incidentRepo.Create(ctx, incident); err != nil {
+		moved, err := s.insertIncident(ctx, incident, req, creatorID)
+		if err != nil {
 			// Check if it's a duplicate key error
 			if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "23505") {
 				// Regenerate incident number and retry
@@ -936,6 +998,7 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 			}
 			return nil, err
 		}
+		draftAttachments = moved
 		break // Success, exit retry loop
 	}
 
@@ -992,7 +1055,19 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 		recordTypeAr = recordType
 	}
 	descriptionAr := fmt.Sprintf("تم إنشاء %s %s", recordTypeAr, incidentNumber)
-	_ = s.CreateRevision(ctx, incident.ID, models.RevisionActionCreated, description, descriptionAr, nil, reporterID)
+	var createdChanges []models.IncidentFieldChange
+	if req.DraftNumber != "" {
+		// Published from a draft: one creation entry that names the draft.
+		description = fmt.Sprintf("%s from draft %s", description, req.DraftNumber)
+		descriptionAr = fmt.Sprintf("%s من المسودة %s", descriptionAr, req.DraftNumber)
+		draftNumber := req.DraftNumber
+		createdChanges = []models.IncidentFieldChange{{FieldName: "draft_number", FieldLabel: "Draft Number", NewValue: &draftNumber}}
+	}
+	_ = s.CreateRevision(ctx, incident.ID, models.RevisionActionCreated, description, descriptionAr, createdChanges, reporterID)
+	for _, a := range draftAttachments {
+		_ = s.CreateRevision(ctx, incident.ID, models.RevisionActionAttachmentAdded,
+			fmt.Sprintf("Attachment added - %s", a.FileName), fmt.Sprintf("تم إضافة مرفق - %s", a.FileName), nil, a.UploadedByID)
+	}
 	if pendingUserUpdates != nil {
 		if err := s.userRepo.UpdateProfile(ctx, pendingUserUpdates); err != nil {
 			log.Printf("[IncidentService] failed to update reporter user %v after incident create: %v", pendingUserUpdates["id"], err)
