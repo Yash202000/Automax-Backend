@@ -309,6 +309,7 @@ type userListParams struct {
 	callStatus        string
 	withIncident      bool
 	withIVR           bool
+	isActive          *bool
 	roleIDs           []uuid.UUID
 	departmentIDs     []uuid.UUID
 	locationIDs       []uuid.UUID
@@ -324,6 +325,13 @@ func (h *UserHandler) ListUsers(c *fiber.Ctx) error {
 		withIVR = false
 	}
 
+	// nil = no filter; only set when the param is present.
+	var isActive *bool
+	if c.Query("is_active") != "" {
+		b := c.QueryBool("is_active")
+		isActive = &b
+	}
+
 	return h.listUsers(c, userListParams{
 		page:              page,
 		limit:             limit,
@@ -333,6 +341,7 @@ func (h *UserHandler) ListUsers(c *fiber.Ctx) error {
 		callStatus:        strings.TrimSpace(c.Query("call_status", "")),
 		withIncident:      withIncident,
 		withIVR:           withIVR,
+		isActive:          isActive,
 		roleIDs:           utils.ParseUUIDList(c.Query("role_ids", "")),
 		departmentIDs:     utils.ParseUUIDList(c.Query("department_ids", "")),
 		locationIDs:       utils.ParseUUIDList(c.Query("location_ids", "")),
@@ -365,6 +374,7 @@ func (h *UserHandler) SearchUsers(c *fiber.Ctx) error {
 		callStatus:        strings.TrimSpace(req.CallStatus),
 		withIncident:      req.WithIncident,
 		withIVR:           req.WithIVR,
+		isActive:          req.IsActive,
 		roleIDs:           req.RoleIDs,
 		departmentIDs:     req.DepartmentIDs,
 		locationIDs:       req.LocationIDs,
@@ -375,7 +385,7 @@ func (h *UserHandler) SearchUsers(c *fiber.Ctx) error {
 func (h *UserHandler) listUsers(c *fiber.Ctx, p userListParams) error {
 	page, limit := p.page, p.limit
 	search, phone, extension, callStatus := p.search, p.phone, p.extension, p.callStatus
-	withIncident, withIVR := p.withIncident, p.withIVR
+	withIncident, withIVR, isActive := p.withIncident, p.withIVR, p.isActive
 	roleIDs, departmentIDs, locationIDs, classificationIDs := p.roleIDs, p.departmentIDs, p.locationIDs, p.classificationIDs
 
 	// Department-scoped: users with view_department_only see only their department's users.
@@ -433,7 +443,7 @@ func (h *UserHandler) listUsers(c *fiber.Ctx, p userListParams) error {
 		limit = 1000
 	}
 
-	users, total, err := h.userService.ListUsers(c.UserContext(), page, limit, search, phone, extension, callStatus, roleIDs, departmentIDs, locationIDs, classificationIDs, withIncident, withIVR, false)
+	users, total, err := h.userService.ListUsers(c.UserContext(), page, limit, search, phone, extension, callStatus, roleIDs, departmentIDs, locationIDs, classificationIDs, withIncident, withIVR, isActive, false)
 	if err != nil {
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "failed_to_fetch_users"))
 	}
@@ -835,7 +845,7 @@ func (h *UserHandler) Export(c *fiber.Ctx) error {
 	}
 
 	// Get all users without pagination
-	users, _, err := h.userService.ListUsers(c.UserContext(), 1, 10000, "", "", "", "", nil, departmentIDs, nil, nil, false, false)
+	users, _, err := h.userService.ListUsers(c.UserContext(), 1, 10000, "", "", "", "", nil, departmentIDs, nil, nil, false, false, nil)
 	if err != nil {
 		return utils.InternalErrorResponse(c, err, i18n.T(c.UserContext(), "internal_server_error"))
 	}
