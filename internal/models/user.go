@@ -493,6 +493,7 @@ type SearchUsersRequest struct {
 	CallStatus        string      `json:"call_status"`
 	WithIncident      bool        `json:"with_incident"`
 	WithIVR           bool        `json:"with_ivr"`
+	IsActive          *bool       `json:"is_active"`
 	RoleIDs           []uuid.UUID `json:"role_ids"`
 	DepartmentIDs     []uuid.UUID `json:"department_ids"`
 	LocationIDs       []uuid.UUID `json:"location_ids"`
