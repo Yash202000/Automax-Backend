@@ -5,6 +5,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/automax/backend/internal/config"
 	"github.com/automax/backend/internal/database/migrations"
@@ -31,6 +32,29 @@ func Connect(cfg *config.DatabaseConfig) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sql.DB for pool config: %w", err)
+	}
+	maxOpen, maxIdle := cfg.MaxOpenConns, cfg.MaxIdleConns
+	if maxOpen > 0 && maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	if maxOpen > 0 {
+		sqlDB.SetMaxOpenConns(maxOpen)
+	}
+	if maxIdle >= 0 {
+		sqlDB.SetMaxIdleConns(maxIdle)
+	}
+	if cfg.ConnMaxLifetimeMin > 0 {
+		sqlDB.SetConnMaxLifetime(time.Duration(cfg.ConnMaxLifetimeMin) * time.Minute)
+	}
+	if cfg.ConnMaxIdleTimeMin > 0 {
+		sqlDB.SetConnMaxIdleTime(time.Duration(cfg.ConnMaxIdleTimeMin) * time.Minute)
+	}
+	log.Printf("Database pool: max_open=%d max_idle=%d max_lifetime=%dm max_idle_time=%dm",
+		maxOpen, maxIdle, cfg.ConnMaxLifetimeMin, cfg.ConnMaxIdleTimeMin)
 
 	DB = db
 	log.Println("Database connected successfully")
