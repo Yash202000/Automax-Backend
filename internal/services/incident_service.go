@@ -4662,6 +4662,50 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 		}
 	}
 
+	// EPMCL: FCM push to the reporter on successful transition
+	if s.fcmService != nil && s.cfg != nil && s.cfg.IsEPMCL() &&
+		incident.ReporterID != nil && *incident.ReporterID != userID && s.cfg.ShouldNotifyReporter(newState.Code) {
+		bgCtx := context.WithValue(context.Background(), constants.ContextKeys.ACCEPT_LANGUAGE, ctx.Value(constants.ContextKeys.ACCEPT_LANGUAGE))
+		pushReq := &models.PushRequest{
+			UserID: *incident.ReporterID,
+			Title:  fmt.Sprintf("Incident %s updated", incident.IncidentNumber),
+			Body:   fmt.Sprintf("Your incident \"%s\" has moved to: %s.", incident.Title, newStateName),
+			Data: map[string]string{
+				"id":   incidentID.String(),
+				"type": strings.ToUpper(incident.RecordType),
+			},
+		}
+		go func() {
+			if err := s.fcmService.Push(bgCtx, pushReq); err != nil {
+				log.Printf("FCM-EPMCL-REPORTER: failed for user %s: %v", pushReq.UserID, err)
+			}
+		}()
+	}
+
+	// EPMCL: notify the reporter in-app that their incident transitioned successfully
+	if s.notificationService != nil && s.cfg != nil && s.cfg.IsEPMCL() &&
+		incident.ReporterID != nil && *incident.ReporterID != userID && s.cfg.ShouldNotifyReporter(newState.Code) {
+		if reporter, rerr := s.userRepo.FindByID(ctx, *incident.ReporterID); rerr == nil && reporter.Email != "" {
+			subject := fmt.Sprintf("Incident %s updated", incident.IncidentNumber)
+			body := fmt.Sprintf("Your incident \"%s\" has moved to: %s.", incident.Title, newStateName)
+			subjectAr, bodyAr := IncidentTransitionReporterTextsAr(incident.IncidentNumber, incident.Title, newStateName)
+			if result, nerr := s.notificationService.SendNotification(
+				ctx, "notification", nil, "en",
+				[]string{reporter.Email}, nil, nil,
+				subject, body,
+				nil, nil, &userID, nil,
+			); nerr != nil {
+				log.Printf("[ExecuteTransition] reporter notification failed for incident %s: %v", incidentID, nerr)
+			} else if len(result.InboxLogIDs) > 0 {
+				_ = s.notificationService.SetMetaOnLogs(ctx, result.InboxLogIDs, &models.NotificationMeta{
+					ID:   incidentID.String(),
+					Type: strings.ToUpper(incident.RecordType),
+				})
+				_ = s.notificationService.SetArContentOnLogs(ctx, result.InboxLogIDs, subjectAr, bodyAr)
+			}
+		}
+	}
+
 	// Send in-app notifications to next assignee(s)
 	if s.notificationService != nil && len(assigneeUserIDs) > 0 {
 		var assigneeEmails []string
