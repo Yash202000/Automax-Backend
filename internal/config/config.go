@@ -44,7 +44,7 @@ type Config struct {
 	SyncDeptAttributesToUser    bool   // env: SYNC_DEPT_ATTRIBUTES_TO_USER — when true, assigning a department to a user auto-appends the department's locations/classifications to that user. Default: false.
 	MaxDescriptionLength        int    // env: MAX_DESCRIPTION_LENGTH — max description length allowed for incident creation for EPM940 clients. Default: 500.
 	ClientCode                  string // env: CLIENT_CODE — client identifier, e.g. "EPM940".
-	NotifyReporterStateCode     string // env: CLIENT_CODE — client identifier, e.g. "EPM940".
+	NotifyReporterStateCode     string // env: NOTIFY_REPORTER_STATE_CODE —  workflow state notf identifier, e.g. "closed".
 	Report                      ReportConfig
 	ImageValidation             ImageValidationConfig
 	CitizenAttachmentSizeLimit  string // env: CITIZEN_ATTACHMENT_SIZE_LIMIT — max attachment size in bytes for citizen-submitted incidents (EPM940 ENV_CONFIGURATION lookup value). Default: 5242880 (5MB).
