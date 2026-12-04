@@ -720,6 +720,7 @@ type IncidentFilter struct {
 	ReporterID          []string   `query:"reporter_id" json:"reporter_id" validate:"omitempty,dive,uuid"`
 	ReporterPhone       string     `query:"reporter_phone" json:"reporter_phone" validate:"omitempty"`
 	ReporterPhoneSearch string     `query:"reporter_phone_search" json:"reporter_phone_search" validate:"omitempty,max=50"`
+	CallerNumberSearch  string     `query:"caller_number_search" json:"caller_number_search" validate:"omitempty,max=50"` // Nazaha: partial match on incidents.caller_number
 	CallerIdentity      string     `query:"caller_identity" json:"caller_identity" validate:"omitempty,number"`
 	CooperationStatus   string     `query:"cooperation_status" json:"cooperation_status" validate:"omitempty,oneof=cooperative uncooperative"`
 	SLABreached         *bool      `query:"sla_breached" json:"sla_breached" validate:"omitempty"`
