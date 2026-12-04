@@ -44,7 +44,7 @@ type Config struct {
 	SyncDeptAttributesToUser    bool   // env: SYNC_DEPT_ATTRIBUTES_TO_USER — when true, assigning a department to a user auto-appends the department's locations/classifications to that user. Default: false.
 	MaxDescriptionLength        int    // env: MAX_DESCRIPTION_LENGTH — max description length allowed for incident creation for EPM940 clients. Default: 500.
 	ClientCode                  string // env: CLIENT_CODE — client identifier, e.g. "EPM940".
-	NotifyReporterStateCode     string // env: NOTIFY_REPORTER_STATE_CODE —  workflow state notf identifier, e.g. "closed".
+	NotifyReporterStateCode     string // env: NOTIFY_REPORTER_STATE_CODE — destination workflow state code that triggers reporter notification, e.g. "closed". Empty disables.
 	Report                      ReportConfig
 	ImageValidation             ImageValidationConfig
 	CitizenAttachmentSizeLimit  string // env: CITIZEN_ATTACHMENT_SIZE_LIMIT — max attachment size in bytes for citizen-submitted incidents (EPM940 ENV_CONFIGURATION lookup value). Default: 5242880 (5MB).
@@ -64,9 +64,12 @@ func (c *Config) IsEPMCL() bool {
 	return strings.EqualFold(strings.TrimSpace(c.ClientCode), constants.CLIENT_CODE.EPMCL)
 }
 
-// IsEPMCL reports whether this deployment is the EPMCL client.
-func (c *Config) IsReporterNotify() bool {
-	return strings.TrimSpace(c.NotifyReporterStateCode) != ""
+// ShouldNotifyReporter reports whether the reporter must be notified for a transition
+// into the workflow state with the given code. It is true only when
+// NOTIFY_REPORTER_STATE_CODE is set and equals stateCode (case-insensitive).
+func (c *Config) ShouldNotifyReporter(stateCode string) bool {
+	want := strings.TrimSpace(c.NotifyReporterStateCode)
+	return want != "" && strings.EqualFold(want, strings.TrimSpace(stateCode))
 }
 
 // GeoConfig holds settings for geolocation-based queries (e.g. radius search

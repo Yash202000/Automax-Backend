@@ -4664,7 +4664,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 
 	// EPMCL: FCM push to the reporter on successful transition
 	if s.fcmService != nil && s.cfg != nil && s.cfg.IsEPMCL() &&
-		incident.ReporterID != nil && *incident.ReporterID != userID && s.cfg.IsReporterNotify() {
+		incident.ReporterID != nil && *incident.ReporterID != userID && s.cfg.ShouldNotifyReporter(newState.Code) {
 		bgCtx := context.WithValue(context.Background(), constants.ContextKeys.ACCEPT_LANGUAGE, ctx.Value(constants.ContextKeys.ACCEPT_LANGUAGE))
 		pushReq := &models.PushRequest{
 			UserID: *incident.ReporterID,
@@ -4684,7 +4684,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 
 	// EPMCL: notify the reporter in-app that their incident transitioned successfully
 	if s.notificationService != nil && s.cfg != nil && s.cfg.IsEPMCL() &&
-		incident.ReporterID != nil && *incident.ReporterID != userID && s.cfg.IsReporterNotify() {
+		incident.ReporterID != nil && *incident.ReporterID != userID && s.cfg.ShouldNotifyReporter(newState.Code) {
 		if reporter, rerr := s.userRepo.FindByID(ctx, *incident.ReporterID); rerr == nil && reporter.Email != "" {
 			subject := fmt.Sprintf("Incident %s updated", incident.IncidentNumber)
 			body := fmt.Sprintf("Your incident \"%s\" has moved to: %s.", incident.Title, newStateName)
