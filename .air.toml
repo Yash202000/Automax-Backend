@@ -1,0 +1,34 @@
+# Air live-reload config for local development: run `air` in this folder
+# instead of `go run cmd/server/main.go`. Saving a .go file (or .env)
+# rebuilds and restarts the backend. Dev only - Docker/production unaffected.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  # Build into tmp/ so the committed `server` / `main` binaries are never touched.
+  cmd = "go build -o ./tmp/automax ./cmd/server"
+  bin = "./tmp/automax"
+  include_ext = ["go", "env"]
+  include_file = [".env"]
+  exclude_dir = ["tmp", "bin", "scripts", "vendor", ".git", ".claude", "logs"]
+  exclude_regex = ["_test\\.go$"]
+  exclude_unchanged = true
+  # Wait for a burst of saves (e.g. a refactor across files) to finish.
+  delay = 1000
+  # On a compile error keep the old backend running instead of killing it.
+  stop_on_error = false
+  # Stop the old server gracefully (SIGINT) so port 8080 is released.
+  send_interrupt = true
+  kill_delay = "2s"
+  rerun = false
+  log = "tmp/air-build-errors.log"
+
+[log]
+  time = true
+  main_only = false
+
+[misc]
+  clean_on_exit = true
+
+[screen]
+  clear_on_rebuild = false
