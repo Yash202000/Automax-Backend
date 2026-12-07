@@ -13,6 +13,7 @@ import (
 
 	"github.com/automax/backend/internal/models"
 	"github.com/automax/backend/internal/services"
+	"github.com/automax/backend/pkg/constants"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -52,6 +53,10 @@ type alarmIncidentRepo struct {
 
 func (r *alarmIncidentRepo) FindByIDWithRelations(_ context.Context, id uuid.UUID) (*models.Incident, error) {
 	return &models.Incident{ID: id, IncidentNumber: "INC-9", Title: "Building fire", ReporterPhone: "0551234567"}, nil
+}
+
+func (r *alarmIncidentRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.Incident, error) {
+	return r.FindByIDWithRelations(ctx, id)
 }
 
 func (r *alarmIncidentRepo) CreateRevision(_ context.Context, rev *models.IncidentRevision) error {
@@ -115,7 +120,19 @@ type alarmResponse struct {
 
 func postAlarm(t *testing.T, base string, alarm services.ZetronStationAlarm, repo *alarmIncidentRepo, body string) (int, alarmResponse, string) {
 	t.Helper()
+	return postAlarmAs(t, &models.User{IsSuperAdmin: true}, base, alarm, repo, body)
+}
+
+// postAlarmAs posts as user, as RequirePermission leaves it in Locals.
+func postAlarmAs(t *testing.T, user *models.User, base string, alarm services.ZetronStationAlarm, repo *alarmIncidentRepo, body string) (int, alarmResponse, string) {
+	t.Helper()
 	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error {
+		if user != nil {
+			c.Locals(constants.ContextKeys.User, user)
+		}
+		return c.Next()
+	})
 	var a services.ZetronStationAlarm
 	if alarm != nil {
 		a = alarm
@@ -164,8 +181,9 @@ func TestFireStationAlertsAlsoSoundsZetron(t *testing.T) {
 		z.Results[2].StationID != "missing" || z.Results[2].Error != "Fire station not found" {
 		t.Errorf("results in request order = %+v", z.Results)
 	}
-	if z.Payload == nil || z.Payload.IncidentNumber != "INC-9" || !strings.Contains(z.Payload.ShortText, "0551234567") {
-		t.Errorf("payload = %+v", z.Payload)
+	// Incident details (e.g. the reporter's phone) are never echoed back.
+	if strings.Contains(raw, "0551234567") || strings.Contains(raw, `"payload"`) {
+		t.Errorf("response exposes incident details: %s", raw)
 	}
 	if len(repo.revs) != 1 || !strings.Contains(repo.revs[0].ActionDescription, "Khobar-1: sent") ||
 		!strings.Contains(repo.revs[0].ActionDescription, "Dammam-3: failed") {
@@ -216,5 +234,36 @@ func TestFireStationAlertsRejectsBadInput(t *testing.T) {
 	}
 	if len(*bodies) != 0 {
 		t.Errorf("bad requests reached Registry: %v", *bodies)
+	}
+}
+
+// dispatch:create alone must not reach an incident: with incident_id the
+// caller needs incidents:view, and nothing is alarmed or recorded otherwise.
+func TestFireStationAlertsWithIncidentNeedsIncidentView(t *testing.T) {
+	registry, bodies := fakeRegistry(t, http.StatusOK)
+	alarm := &fakeAlarm{}
+	repo := &alarmIncidentRepo{}
+	body := `{"service_point_ids":["st-1"],"all":false,"incident_id":"` + uuid.NewString() + `"}`
+
+	dispatcherOnly := &models.User{Roles: []models.Role{{Permissions: []models.Permission{{Code: "dispatch:create", IsActive: true}}}}}
+	status, _, raw := postAlarmAs(t, dispatcherOnly, registry.URL, alarm, repo, body)
+	if status != http.StatusForbidden {
+		t.Fatalf("status %d body %s, want 403", status, raw)
+	}
+	if len(*bodies) != 0 || len(alarm.calls) != 0 || len(repo.revs) != 0 {
+		t.Errorf("forbidden request still acted: registry=%v zetron=%v revisions=%v", *bodies, alarm.calls, repo.revs)
+	}
+
+	withView := &models.User{Roles: []models.Role{{Permissions: []models.Permission{{Code: "dispatch:create", IsActive: true}, {Code: "incidents:view", IsActive: true}}}}}
+	if status, _, raw := postAlarmAs(t, withView, registry.URL, alarm, repo, body); status != http.StatusOK {
+		t.Fatalf("with incidents:view: status %d body %s", status, raw)
+	}
+	if len(repo.revs) != 1 {
+		t.Errorf("revisions = %d, want 1", len(repo.revs))
+	}
+
+	// Without incident_id, dispatch:create is enough (no incident is touched).
+	if status, _, raw := postAlarmAs(t, dispatcherOnly, registry.URL, alarm, repo, `{"service_point_ids":["st-1"],"all":false}`); status != http.StatusOK {
+		t.Fatalf("no incident: status %d body %s", status, raw)
 	}
 }

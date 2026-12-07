@@ -102,8 +102,8 @@ func (h *DispatchProxy) getJSON(ctx context.Context, path string, out any) (int,
 }
 
 // stationAlarmRequest is the body of POST /dispatch/fire-station-alerts.
-// incident_id is optional: with it the alarm carries the incident payload
-// and is recorded on the incident's history.
+// incident_id is optional: with it the alarm is recorded on the incident's
+// history (the caller needs incidents:view).
 type stationAlarmRequest struct {
 	ServicePointIDs []string `json:"service_point_ids"`
 	All             bool     `json:"all"`
@@ -116,7 +116,13 @@ type ZetronAlarmReport struct {
 	Sent    int                           `json:"sent"`
 	Failed  int                           `json:"failed"`
 	Results []services.StationAlarmResult `json:"results"`
-	Payload *services.StationAlarmPayload `json:"payload,omitempty"`
+}
+
+// canViewIncidents reports whether the caller (set by RequirePermission) may
+// view incidents. dispatch:create alone must not open incident data.
+func canViewIncidents(c *fiber.Ctx) bool {
+	user, ok := c.Locals(constants.ContextKeys.User).(*models.User)
+	return ok && user != nil && (user.IsSuperAdmin || user.HasPermission("incidents:view"))
 }
 
 // ForwardFireStationAlerts handles POST /dispatch/fire-station-alerts. It
@@ -147,6 +153,9 @@ func (h *DispatchProxy) ForwardFireStationAlerts(alarm services.ZetronStationAla
 				return utils.ErrorResponse(c, fiber.StatusBadRequest, "invalid incident_id")
 			}
 			incidentID = id
+			if !canViewIncidents(c) {
+				return utils.ErrorResponse(c, fiber.StatusForbidden, "incidents:view permission is required to alert fire stations for an incident")
+			}
 		}
 		performedBy, _ := c.Locals(constants.ContextKeys.UserID).(uuid.UUID)
 
@@ -229,26 +238,21 @@ func (h *DispatchProxy) alarmStations(ctx context.Context, alarm services.Zetron
 	}
 
 	report := ZetronAlarmReport{Results: results}
-	var names []string
 	for _, r := range results {
 		if r.Status == services.StationAlarmSent {
 			report.Sent++
 		} else {
 			report.Failed++
 		}
-		if r.StationName != "" {
-			names = append(names, r.StationName)
-		}
 	}
 	report.AllSent = report.Failed == 0 && report.Sent > 0
 
+	// The incident's details are never returned here: the response only says
+	// which stations were alarmed, and the incident gets a history entry.
 	if incidentID != uuid.Nil && incidents != nil {
-		inc, err := incidents.FindByIDWithRelations(ctx, incidentID)
-		if err != nil || inc == nil {
+		if inc, err := incidents.FindByID(ctx, incidentID); err != nil || inc == nil {
 			log.Printf("[ZETRON] incident %s lookup failed: %v", incidentID, err)
 		} else {
-			payload := services.BuildStationAlarmPayload(inc, names, h.userName(ctx, performedBy))
-			report.Payload = &payload
 			recordStationAlarmRevision(ctx, incidents, incidentID, performedBy, results)
 		}
 	}
