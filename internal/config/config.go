@@ -36,6 +36,7 @@ type Config struct {
 	AIQuality                   AIQualityConfig
 	Nasaq                       NasaqConfig
 	AutoAssign                  AutoAssignConfig
+	IncidentDraft               IncidentDraftConfig
 	GoalManagement              GoalManagementConfig
 	License                     LicenseConfig
 	Integration                 IntegrationConfig
@@ -46,6 +47,7 @@ type Config struct {
 	SyncDeptAttributesToUser    bool   // env: SYNC_DEPT_ATTRIBUTES_TO_USER — when true, assigning a department to a user auto-appends the department's locations/classifications to that user. Default: false.
 	MaxDescriptionLength        int    // env: MAX_DESCRIPTION_LENGTH — max description length allowed for incident creation for EPM940 clients. Default: 500.
 	ClientCode                  string // env: CLIENT_CODE — client identifier, e.g. "EPM940".
+	NotifyReporterStateCode     string // env: NOTIFY_REPORTER_STATE_CODE — destination workflow state code that triggers reporter notification, e.g. "closed". Empty disables.
 	Report                      ReportConfig
 	ImageValidation             ImageValidationConfig
 	CitizenAttachmentSizeLimit  string // env: CITIZEN_ATTACHMENT_SIZE_LIMIT — max attachment size in bytes for citizen-submitted incidents (EPM940 ENV_CONFIGURATION lookup value). Default: 5242880 (5MB).
@@ -58,6 +60,19 @@ type Config struct {
 // IsNazaha reports whether this deployment is the Nazaha client.
 func (c *Config) IsNazaha() bool {
 	return strings.EqualFold(strings.TrimSpace(c.ClientCode), constants.CLIENT_CODE.NAZAHA)
+}
+
+// IsEPMCL reports whether this deployment is the EPMCL client.
+func (c *Config) IsEPMCL() bool {
+	return strings.EqualFold(strings.TrimSpace(c.ClientCode), constants.CLIENT_CODE.EPMCL)
+}
+
+// ShouldNotifyReporter reports whether the reporter must be notified for a transition
+// into the workflow state with the given code. It is true only when
+// NOTIFY_REPORTER_STATE_CODE is set and equals stateCode (case-insensitive).
+func (c *Config) ShouldNotifyReporter(stateCode string) bool {
+	want := strings.TrimSpace(c.NotifyReporterStateCode)
+	return want != "" && strings.EqualFold(want, strings.TrimSpace(stateCode))
 }
 
 // GeoConfig holds settings for geolocation-based queries (e.g. radius search
@@ -200,6 +215,20 @@ type AutoAssignConfig struct {
 	StateCode string
 	// IntervalMinutes controls how often the monitor sweeps (default 5). env: AUTO_ASSIGN_INTERVAL_MINUTES
 	IntervalMinutes int
+}
+
+// IncidentDraftConfig holds incident draft defaults; admins can override them at runtime.
+type IncidentDraftConfig struct {
+	// TTLDays is how long an untouched draft lives (0 = never).
+	TTLDays int
+	// ExpiryWarnDays is the window in which the list reports days_to_expiry (default 7). env: INCIDENT_DRAFT_EXPIRY_WARN_DAYS
+	ExpiryWarnDays int
+	// AutoSaveSeconds is how often the form auto-saves a draft with unsaved changes (default 60).
+	// env: INCIDENT_DRAFT_AUTOSAVE_SECONDS
+	AutoSaveSeconds int
+	// PruneIntervalMinutes controls how often the prune runs (default 1440, daily; it also runs at
+	// startup). env: INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES
+	PruneIntervalMinutes int
 }
 
 type GoalManagementConfig struct {
@@ -617,6 +646,12 @@ func Load() *Config {
 			StateCode:       getEnv("AUTO_ASSIGN_STATE_CODE", ""),
 			IntervalMinutes: getEnvAsInt("AUTO_ASSIGN_INTERVAL_MINUTES", 5),
 		},
+		IncidentDraft: IncidentDraftConfig{
+			TTLDays:              getEnvAsInt("INCIDENT_DRAFT_TTL_DAYS", 30),
+			ExpiryWarnDays:       getEnvAsInt("INCIDENT_DRAFT_EXPIRY_WARN_DAYS", 7),
+			AutoSaveSeconds:      getEnvAsInt("INCIDENT_DRAFT_AUTOSAVE_SECONDS", 60),
+			PruneIntervalMinutes: getEnvAsInt("INCIDENT_DRAFT_PRUNE_INTERVAL_MINUTES", 1440),
+		},
 		GoalManagement: GoalManagementConfig{
 			Enabled: getEnvAsBool("GOAL_MANAGEMENT", false),
 		},
@@ -652,6 +687,7 @@ func Load() *Config {
 		SyncDeptAttributesToUser:    getEnvAsBool("SYNC_DEPT_ATTRIBUTES_TO_USER", false),
 		MaxDescriptionLength:        getEnvAsInt("MAX_DESCRIPTION_LENGTH", 500),
 		ClientCode:                  getEnv("CLIENT_CODE", ""),
+		NotifyReporterStateCode:     getEnv("NOTIFY_REPORTER_STATE_CODE", ""),
 		CitizenAttachmentSizeLimit:  getEnv("CITIZEN_ATTACHMENT_SIZE_LIMIT", "5242880"),
 		InternalAttachmentSizeLimit: getEnv("INTERNAL_ATTACHMENT_SIZE_LIMIT", "10485760"),
 		ChatbotURL:                  getEnv("CHATBOT_URL", "https://chatbot.automax.example.com"),
