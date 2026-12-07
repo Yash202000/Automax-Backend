@@ -152,6 +152,17 @@ func main() {
 		log.Printf("AD-Baseer login enabled (mode %s, %s)", cfg.ADBaseer.Mode, cfg.ADBaseer.BaseURL)
 	}
 
+	// Zetron fire-station alarm (POST /api/v1/dispatch/fire-station-alerts also
+	// alerts the stations through the Zetron Acom console when enabled).
+	var zetronAlarm services.ZetronStationAlarm
+	if cfg.Zetron.Enabled {
+		zetronAlarm, err = services.NewZetronStationAlarm(cfg.Zetron)
+		if err != nil {
+			log.Fatalf("Failed to initialize Zetron station alarm: %v", err)
+		}
+		defer zetronAlarm.Close()
+	}
+
 	// Nafath login (National ID + approval in the Nafath app). When enabled,
 	// the old National-ID-only /auth/sso/login is refused.
 	var nafathClient services.NafathClient
@@ -691,6 +702,7 @@ func main() {
 	// These routes check the Automax login and forward the call.
 	dispatchAPI := v1.Group("/dispatch", authMiddleware.Authenticate(), licenseMiddleware.RequireLicensedFeature(string(licensing.FeatureDispatch)))
 	dispatchAPI.Post("/fcm/push", authMiddleware.RequirePermission("dispatch:create"), dispatchProxy.ForwardDrivers(fcmService, incidentRepo))
+	dispatchAPI.Post("/fire-station-alerts", authMiddleware.RequirePermission("dispatch:create"), dispatchProxy.ForwardFireStationAlerts(zetronAlarm, incidentRepo))
 	dispatchAPI.Get("/*", authMiddleware.RequirePermission("dispatch:view"), dispatchProxy.Forward)
 	dispatchAPI.Post("/*", authMiddleware.RequirePermission("dispatch:create"), dispatchProxy.Forward)
 	dispatchAPI.Put("/*", authMiddleware.RequirePermission("dispatch:update"), dispatchProxy.Forward)
