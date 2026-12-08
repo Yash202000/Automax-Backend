@@ -315,6 +315,11 @@ type DatabaseConfig struct {
 	Password string
 	DBName   string
 	SSLMode  string
+
+	MaxOpenConns       int // env: DB_MAX_OPEN_CONNS
+	MaxIdleConns       int // env: DB_MAX_IDLE_CONNS (max idle connections retained in the pool)
+	ConnMaxLifetimeMin int // env: DB_CONN_MAX_LIFETIME_MIN
+	ConnMaxIdleTimeMin int // env: DB_CONN_MAX_IDLE_TIME_MIN
 }
 
 type RedisConfig struct {
@@ -453,6 +458,11 @@ func Load() *Config {
 			Password: getEnv("DB_PASSWORD", "automax123"),
 			DBName:   getEnv("DB_NAME", "automax"),
 			SSLMode:  getEnv("DB_SSLMODE", "disable"),
+
+			MaxOpenConns:       getEnvAsInt("DB_MAX_OPEN_CONNS", 25),
+			MaxIdleConns:       getEnvAsInt("DB_MAX_IDLE_CONNS", 5),
+			ConnMaxLifetimeMin: getEnvAsInt("DB_CONN_MAX_LIFETIME_MIN", 30),
+			ConnMaxIdleTimeMin: getEnvAsInt("DB_CONN_MAX_IDLE_TIME_MIN", 5),
 		},
 		Redis: RedisConfig{
 			Host:     getEnv("REDIS_HOST", "localhost"),
