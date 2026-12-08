@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/automax/backend/pkg/utils"
@@ -184,6 +185,11 @@ type Incident struct {
 	// AI Verification flag — set to true when the incident has been verified by AI
 	IsAIVerified bool `gorm:"default:false;index" json:"is_ai_verified"`
 
+	// WorkflowStack is a JSON-encoded array of WorkflowStackFrame values, oldest
+	// first. Same text-column convention as Settings.FieldSettings. Hidden from
+	// API responses; use PushWorkflowFrame / PopWorkflowFrame.
+	WorkflowStack string `gorm:"column:workflow_stack;type:text;not null;default:'[]'" json:"-"`
+
 	// Related records
 	Comments          []IncidentComment           `gorm:"foreignKey:IncidentID" json:"comments,omitempty"`
 	Attachments       []IncidentAttachment        `gorm:"foreignKey:IncidentID" json:"attachments,omitempty"`
@@ -199,6 +205,9 @@ type Incident struct {
 func (i *Incident) BeforeCreate(tx *gorm.DB) error {
 	if i.ID == uuid.Nil {
 		i.ID = uuid.New()
+	}
+	if strings.TrimSpace(i.WorkflowStack) == "" {
+		i.WorkflowStack = "[]"
 	}
 	return nil
 }
@@ -538,6 +547,9 @@ type IncidentTransitionRequest struct {
 	// e.g. "1 Day", "2 Days", "1 Week", "2 Weeks", "1 Month", "3 Months"
 	ReadyToCloseDuration string `json:"ready_to_close_duration"`
 
+	//UnitID for dispatch
+	UnitID string `query:"unit_id" json:"unit_id" validate:"omitempty,uuid"`
+
 	Version int `json:"version" validate:"required,min=1"`
 }
 
@@ -707,6 +719,8 @@ type IncidentSummary struct {
 
 type IncidentFilter struct {
 	Search              string     `query:"search" json:"search" validate:"omitempty"`
+	UnitID              string     `query:"unit_id" json:"unit_id" validate:"omitempty,uuid"` // dispatch unit (registry resource_id); resolved to IncidentIDs by the handler
+	IncidentIDs         []string   `query:"-" json:"-"`                                       // server-populated from dispatch; restricts results to these incidents
 	WorkflowID          []string   `query:"workflow_id" json:"workflow_id" validate:"omitempty,dive,uuid"`
 	CurrentStateID      []string   `query:"current_state_id" json:"current_state_id" validate:"omitempty,dive,uuid"`
 	CurrentStateCode    []string   `query:"current_state_code" json:"current_state_code" validate:"omitempty,dive,max=50"` // matches every workflow's state with this code; see normalizeStateCodes

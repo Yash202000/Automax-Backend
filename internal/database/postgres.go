@@ -89,6 +89,7 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 	migrationDB.Config.DisableForeignKeyConstraintWhenMigrating = true
 
 	err := migrationDB.AutoMigrate(
+		&models.UserPassCode{},
 		&models.Permission{},
 		&models.Role{},
 		&models.Category{},
@@ -178,6 +179,11 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 	)
 	if err != nil {
 		return fmt.Errorf("failed to run migrations: %w", err)
+	}
+
+	// Passcodes now live in user_pass_code; drop the column an earlier build added to users.
+	if err := migrationDB.Exec("ALTER TABLE users DROP COLUMN IF EXISTS passcode").Error; err != nil {
+		log.Printf("Failed to drop users.passcode: %v", err)
 	}
 
 	if cfg.GoalManagement.Enabled {
@@ -440,6 +446,11 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 	// Migrate closed incident edit tracking
 	if err := migrations.MigrateClosedIncidentEditTracking(db); err != nil {
 		log.Printf("Warning: closed incident edit tracking migration failed: %v", err)
+	}
+
+	// Sub-workflow columns: target_workflow_id, is_return_transition, workflow_stack.
+	if err := migrations.MigrateWorkflowSubworkflowSchema(db); err != nil {
+		log.Printf("Warning: workflow sub-workflow schema migration failed: %v", err)
 	}
 
 	// Migrate caller identity text and cooperation status incident fields
@@ -740,6 +751,28 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		{Name: "Design Workflows", Code: "workflows:design", Module: "workflows", Action: "design", ActionAr: "تصميم", Description: "Access workflow designer"},
 
 		// Incident permissions
+		{Name: "View Dispatch", Code: "dispatch:view", Module: "dispatch", Action: "view", ActionAr: "عرض", Description: "View units, unit types, and fire stations"},
+		{Name: "Create Dispatch", Code: "dispatch:create", Module: "dispatch", Action: "create", ActionAr: "إنشاء", Description: "Create units, unit types, and fire stations"},
+		{Name: "Update Dispatch", Code: "dispatch:update", Module: "dispatch", Action: "update", ActionAr: "تحديث", Description: "Update units, unit types, and fire stations"},
+		{Name: "Delete Dispatch", Code: "dispatch:delete", Module: "dispatch", Action: "delete", ActionAr: "حذف", Description: "Delete units, unit types, and fire stations"},
+		{Name: "Dispatch Dashboard", Code: "dashboard:dispatch", Module: "dashboard", Action: "dispatch", ActionAr: "التوزيع", Description: "Access the Dispatch Management card on the dashboard"},
+
+		// Dispatcher and unit management
+		{Name: "View Dispatcher", Code: "dispatcher:view", Module: "dispatcher", Action: "view", ActionAr: "عرض", Description: "View the dispatcher screen"},
+		{Name: "Dispatcher Dashboard", Code: "dashboard:dispatcher", Module: "dashboard", Action: "dispatcher", ActionAr: "المُرسِل", Description: "Access the Dispatcher card on the dashboard"},
+		{Name: "View Units", Code: "units:view", Module: "units", Action: "view", ActionAr: "عرض", Description: "View units"},
+		{Name: "Create Units", Code: "units:create", Module: "units", Action: "create", ActionAr: "إنشاء", Description: "Create units"},
+		{Name: "Update Units", Code: "units:update", Module: "units", Action: "update", ActionAr: "تحديث", Description: "Update units"},
+		{Name: "Delete Units", Code: "units:delete", Module: "units", Action: "delete", ActionAr: "حذف", Description: "Delete units"},
+		{Name: "View Unit Types", Code: "unit-types:view", Module: "unit-types", Action: "view", ActionAr: "عرض", Description: "View unit types"},
+		{Name: "Create Unit Types", Code: "unit-types:create", Module: "unit-types", Action: "create", ActionAr: "إنشاء", Description: "Create unit types"},
+		{Name: "Update Unit Types", Code: "unit-types:update", Module: "unit-types", Action: "update", ActionAr: "تحديث", Description: "Update unit types"},
+		{Name: "Delete Unit Types", Code: "unit-types:delete", Module: "unit-types", Action: "delete", ActionAr: "حذف", Description: "Delete unit types"},
+		{Name: "View Fire Stations", Code: "fire-stations:view", Module: "fire-stations", Action: "view", ActionAr: "عرض", Description: "View fire stations"},
+		{Name: "Create Fire Stations", Code: "fire-stations:create", Module: "fire-stations", Action: "create", ActionAr: "إنشاء", Description: "Create fire stations"},
+		{Name: "Update Fire Stations", Code: "fire-stations:update", Module: "fire-stations", Action: "update", ActionAr: "تحديث", Description: "Update fire stations"},
+		{Name: "Delete Fire Stations", Code: "fire-stations:delete", Module: "fire-stations", Action: "delete", ActionAr: "حذف", Description: "Delete fire stations"},
+
 		{Name: "View Incidents", Code: "incidents:view", Module: "incidents", Action: "view", ActionAr: "عرض", Description: "View incidents"},
 		{Name: "Create Incidents", Code: "incidents:create", Module: "incidents", Action: "create", ActionAr: "إنشاء", Description: "Create new incidents"},
 		{Name: "Update Incidents", Code: "incidents:update", Module: "incidents", Action: "update", ActionAr: "تحديث", Description: "Update incident fields"},
@@ -1024,6 +1057,21 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		db.Model(&userRole).Association("Permissions").Append(viewPerms)
 	}
 
+	// Driver role: created for dispatch drivers registered through /dispatch/auth/register.
+	var driverRole models.Role
+	if err := db.Where("code = ?", "driver").First(&driverRole).Error; err == gorm.ErrRecordNotFound {
+		driverRole = models.Role{
+			Name:        "Driver",
+			Code:        "driver",
+			Description: "Dispatch driver (passcode login)",
+			IsSystem:    true,
+			IsActive:    true,
+		}
+		if err := db.Create(&driverRole).Error; err != nil {
+			log.Printf("Failed to seed driver role: %v", err)
+		}
+	}
+
 	// Manager role with broader permissions
 	var managerRole models.Role
 	result = db.Where("code = ?", "manager").First(&managerRole)
@@ -1204,6 +1252,33 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		if len(toAdd) > 0 {
 			if err := db.Model(&agentRole).Association("Permissions").Append(toAdd); err != nil {
 				log.Printf("Failed to grant extension permissions to agent role: %v", err)
+			}
+		}
+	}
+
+	// Existing administrator roles were seeded before dispatch permissions existed.
+	// Append the new codes so an administrator can open Dispatch Management
+	// without rebuilding the role.
+	var dispatchAdmin models.Role
+	if err := db.Where("code = ?", "admin").Preload("Permissions").First(&dispatchAdmin).Error; err == nil {
+		existing := make(map[uuid.UUID]bool, len(dispatchAdmin.Permissions))
+		for _, p := range dispatchAdmin.Permissions {
+			existing[p.ID] = true
+		}
+		var dispatchPerms []models.Permission
+		db.Where("code IN ?", []string{
+			"dispatch:view", "dispatch:create", "dispatch:update", "dispatch:delete", "dashboard:dispatch",
+			"dispatcher:view", "dashboard:dispatcher", "units:view", "units:create", "units:update", "units:delete", "unit-types:view", "unit-types:create", "unit-types:update", "unit-types:delete", "fire-stations:view", "fire-stations:create", "fire-stations:update", "fire-stations:delete",
+		}).Find(&dispatchPerms)
+		var toAdd []models.Permission
+		for _, p := range dispatchPerms {
+			if !existing[p.ID] {
+				toAdd = append(toAdd, p)
+			}
+		}
+		if len(toAdd) > 0 {
+			if err := db.Model(&dispatchAdmin).Association("Permissions").Append(toAdd); err != nil {
+				log.Printf("Failed to grant dispatch permissions to admin role: %v", err)
 			}
 		}
 	}

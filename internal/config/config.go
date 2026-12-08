@@ -13,6 +13,9 @@ type Config struct {
 	Server                      ServerConfig
 	Database                    DatabaseConfig
 	Redis                       RedisConfig
+	NATS                        NATSConfig
+	Registry                    RegistryConfig
+	Zetron                      ZetronConfig
 	MinIO                       MinIOConfig
 	JWT                         JWTConfig
 	LDAP                        LDAPConfig
@@ -329,6 +332,52 @@ type RedisConfig struct {
 	DB       int
 }
 
+// NATSConfig is the NATS connection. URL is env: NATS_URL, same env-var style as the database settings.
+type NATSConfig struct {
+	URL string
+}
+
+// RegistryConfig is the Automax Registry origin. Dispatch Management screens
+// are forwarded there; the rows stay in Registry.
+type RegistryConfig struct {
+	BaseURL string // env: REGISTRY_BASE_URL (default http://localhost:8082)
+}
+
+// ZetronConfig drives the fire-station alarm: Automax tells a Zetron Acom
+// console (ICD 025-9595, TCP port 22025) to alert the fire stations a
+// dispatcher picked for an incident. env: ZETRON_*.
+type ZetronConfig struct {
+	Enabled bool   // ZETRON_ENABLED (default false)
+	ACSAddr string // ZETRON_ACS_ADDR host:port of the console CAD interface (e.g. 10.0.5.21:22025)
+	// Encoding of the XML payload: utf16le (default), utf16be or utf8. The ICD
+	// does not state the UTF-16 byte order; confirm with Zetron on site.
+	Encoding string // ZETRON_ENCODING
+	// Requester is written on every request for tracing on the Zetron side.
+	Requester string // ZETRON_REQUESTER (default "automax")
+	// Optional console log-on before the first alarm. Leave the user empty when
+	// an operator keeps the console logged on: logging on from Automax could
+	// take the console away from them.
+	ConsoleUser     string // ZETRON_CONSOLE_USER
+	ConsolePassword string // ZETRON_CONSOLE_PASSWORD (sent in plain text, as the ICD requires)
+	ConsoleProfile  string // ZETRON_CONSOLE_PROFILE
+	// AlarmMode: "status" (default, as Automax 1/2) sends AlarmStatus as a
+	// TETRA status message to the station's radio id on AlarmLine with
+	// AlarmPriority (SendDataMessage). "channel" tunes AlarmLine to the station's radio channel and
+	// sends AlarmPage (SetRadioChannel + SelectLine + InstantPage); "page"
+	// only sends AlarmPage, which Zetron configured per station.
+	AlarmMode string // ZETRON_ALARM_MODE (default "status")
+	// AlarmLine is the ACOM line: the console call line in status mode
+	// (Automax 1/2 AcomConsoleCallLine), the line wired to the station radio
+	// in channel mode.
+	AlarmLine     string // ZETRON_ALARM_LINE
+	AlarmPriority string // ZETRON_ALARM_PRIORITY status mode: normal (default) | preEmptive | emergency
+	AlarmStatus   string // ZETRON_ALARM_STATUS status mode: status code sent (default "40001")
+	// AlarmPage is the instant page to send. "{channel}" is replaced by the
+	// station's channel id, e.g. "FS_{channel}" in page mode.
+	AlarmPage      string // ZETRON_ALARM_PAGE (default "STATION_ALERT")
+	TimeoutSeconds int    // ZETRON_TIMEOUT_SECONDS per console command (default 15)
+}
+
 type MinIOConfig struct {
 	Endpoint        string
 	AccessKeyID     string
@@ -469,6 +518,27 @@ func Load() *Config {
 			Port:     getEnv("REDIS_PORT", "6379"),
 			Password: getEnv("REDIS_PASSWORD", ""),
 			DB:       getEnvAsInt("REDIS_DB", 0),
+		},
+		NATS: NATSConfig{
+			URL: getEnv("NATS_URL", "nats://localhost:4223"),
+		},
+		Registry: RegistryConfig{
+			BaseURL: getEnv("REGISTRY_BASE_URL", "http://localhost:8082"),
+		},
+		Zetron: ZetronConfig{
+			Enabled:         getEnvAsBool("ZETRON_ENABLED", false),
+			ACSAddr:         getEnv("ZETRON_ACS_ADDR", ""),
+			Encoding:        getEnv("ZETRON_ENCODING", "utf16le"),
+			Requester:       getEnv("ZETRON_REQUESTER", "automax"),
+			ConsoleUser:     getEnv("ZETRON_CONSOLE_USER", ""),
+			ConsolePassword: getEnv("ZETRON_CONSOLE_PASSWORD", ""),
+			ConsoleProfile:  getEnv("ZETRON_CONSOLE_PROFILE", ""),
+			AlarmMode:       getEnv("ZETRON_ALARM_MODE", "status"),
+			AlarmPriority:   getEnv("ZETRON_ALARM_PRIORITY", "normal"),
+			AlarmStatus:     getEnv("ZETRON_ALARM_STATUS", "40001"),
+			AlarmLine:       getEnv("ZETRON_ALARM_LINE", ""),
+			AlarmPage:       getEnv("ZETRON_ALARM_PAGE", "STATION_ALERT"),
+			TimeoutSeconds:  getEnvAsInt("ZETRON_TIMEOUT_SECONDS", 15),
 		},
 		MinIO: MinIOConfig{
 			Endpoint:        getEnv("MINIO_ENDPOINT", "localhost:9000"),

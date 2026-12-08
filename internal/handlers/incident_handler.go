@@ -44,6 +44,7 @@ type IncidentHandler struct {
 	lookupRepo          repository.LookupRepository
 	validator           *validator.Validate
 	cfg                 *config.Config
+	dispatch            *DispatchProxy
 	configAttachments   *services.ConfigAttachmentService
 	actionLogSvc        services.ActionLogService
 	notificationService *services.NotificationService
@@ -63,6 +64,7 @@ func NewIncidentHandler(service services.IncidentService, userService services.U
 		presenceService:    presenceService,
 		validator:          validator.New(),
 		cfg:                cfg,
+		dispatch:           NewDispatchProxy(cfg.Registry.BaseURL),
 	}
 }
 
@@ -875,6 +877,26 @@ func (h *IncidentHandler) listIncidentsCore(c *fiber.Ctx, filter *models.Inciden
 		return err
 	}
 
+	if filter.UnitID != "" {
+		ids, err := h.dispatch.FetchUnitIncidentIDs(c.UserContext(), filter.UnitID)
+		if err != nil {
+			log.Printf("dispatch unit incidents lookup failed: %v", err)
+			return ErrorResponseWithKey(c, fiber.StatusBadGateway, "internal_server_error")
+		}
+		if len(ids) == 0 {
+			// An empty IN filter would be skipped and return everything.
+			return c.JSON(fiber.Map{
+				"success":     true,
+				"data":        []models.IncidentResponse{},
+				"page":        filter.Page,
+				"limit":       filter.Limit,
+				"total_items": 0,
+				"total_pages": 0,
+			})
+		}
+		filter.IncidentIDs = ids
+	}
+
 	incidents, total, err := h.service.ListIncidents(c.UserContext(), filter)
 	if err != nil {
 		return ErrorResponseWithKey(c, fiber.StatusInternalServerError, "internal_server_error")
@@ -1330,12 +1352,30 @@ func (h *IncidentHandler) ExecuteTransition(c *fiber.Ctx) error {
 		})
 	}
 
+	// Assigning a unit writes to Registry, which the dispatch routes guard
+	// with dispatch:update; incidents:transition alone must not allow it.
+	// Checked before the transition so a refused request changes nothing.
+	req.UnitID = strings.TrimSpace(req.UnitID)
+	if req.UnitID != "" {
+		user, ok := c.Locals(constants.ContextKeys.User).(*models.User)
+		if !ok || user == nil || !user.HasPermission("dispatch:update") {
+			return utils.ErrorResponse(c, fiber.StatusForbidden, "dispatch:update permission is required to assign a unit")
+		}
+	}
+
 	userID := c.Locals(constants.ContextKeys.UserID).(uuid.UUID)
 	roleIDs := h.getUserRoleIDs(c)
 
 	incident, err := h.service.ExecuteTransition(c.UserContext(), id, &req, userID, roleIDs)
 	if err != nil {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+	}
+
+	if req.UnitID != "" {
+		// The transition is already committed, so a Registry failure is only logged.
+		if err := h.dispatch.SetResourceIncident(c.UserContext(), req.UnitID, &id); err != nil {
+			log.Printf("dispatch: set unit %s incident %s failed: %v", req.UnitID, id, err)
+		}
 	}
 
 	return utils.SuccessResponse(c, fiber.StatusOK, i18n.T(c.UserContext(), "transition_executed"), incident)

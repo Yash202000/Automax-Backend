@@ -39,6 +39,11 @@ func PartialCloseExpiryTextsAr(incidentNumber, title, revertStateName, timeStr, 
 	return
 }
 
+func DispatchAssignedTextsAr(incidentNumber, title string) (subject, body string) {
+	return fmt.Sprintf("إرسال: %s", incidentNumber),
+		fmt.Sprintf("تم تكليفك بالتوجه إلى بلاغ \"%s\".", title)
+}
+
 // extensionNotificationContentAr is the Arabic counterpart of extensionNotificationContent
 // (extension_service.go). targetName/prevName are the display names of the users involved.
 func extensionNotificationContentAr(action, extension, targetName, prevName string) (subject, body string) {

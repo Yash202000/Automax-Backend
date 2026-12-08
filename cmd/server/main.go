@@ -18,6 +18,7 @@ import (
 	"github.com/automax/backend/internal/licensing/devseed"
 	"github.com/automax/backend/internal/middleware"
 	"github.com/automax/backend/internal/models"
+	"github.com/automax/backend/internal/natsclient"
 	"github.com/automax/backend/internal/repository"
 	"github.com/automax/backend/internal/services"
 	"github.com/automax/backend/internal/storage"
@@ -67,6 +68,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to MinIO: %v", err)
 	}
+
+	natsClient := natsclient.Connect(cfg.NATS.URL)
+	defer natsClient.Close()
 
 	jwtManager := utils.NewJWTManager(cfg.JWT.Secret, cfg.JWT.ExpireHour, cfg.JWT.RefreshExpireHour, cfg.JWT.RememberExpireHour)
 	middleware.ErrorLogTokenReader = func(token string) (uuid.UUID, string, bool) {
@@ -125,6 +129,7 @@ func main() {
 	actionLogService := services.NewActionLogService(actionLogRepo)
 	notificationService := services.NewNotificationService(notificationTemplateRepo, notificationLogRepo, userRepo, minioStorage, cfg)
 	userService := services.NewUserService(userRepo, departmentRepo, jwtManager, sessionStore, minioStorage, cfg, actionLogService, nil, redisClient, db)
+	services.SetDriverSync(userService, services.NewRegistryDriverSync(cfg.Registry.BaseURL))
 	userService.SetNotificationService(notificationService) // password-reset OTP SMS
 	extensionAssignmentRepo := repository.NewExtensionAssignmentRepository(db)
 	extensionService := services.NewExtensionService(db, extensionAssignmentRepo, userRepo, roleRepo, actionLogService, notificationService, wsHub, sessionStore, cfg)
@@ -146,6 +151,17 @@ func main() {
 			log.Fatalf("Failed to initialize AD-Baseer client: %v", err)
 		}
 		log.Printf("AD-Baseer login enabled (mode %s, %s)", cfg.ADBaseer.Mode, cfg.ADBaseer.BaseURL)
+	}
+
+	// Zetron fire-station alarm (POST /api/v1/dispatch/fire-station-alerts also
+	// alerts the stations through the Zetron Acom console when enabled).
+	var zetronAlarm services.ZetronStationAlarm
+	if cfg.Zetron.Enabled {
+		zetronAlarm, err = services.NewZetronStationAlarm(cfg.Zetron)
+		if err != nil {
+			log.Fatalf("Failed to initialize Zetron station alarm: %v", err)
+		}
+		defer zetronAlarm.Close()
 	}
 
 	// Nafath login (National ID + approval in the Nafath app). When enabled,
@@ -224,6 +240,7 @@ func main() {
 	incidentService.SetFCMService(fcmService)
 	incidentService.SetIvrSmsLinkRepo(ivrSmsLinkRepo)
 	incidentService.SetConfig(cfg)
+	incidentService.SetNATSClient(natsClient)
 	smsFeedbackPendingRepo := repository.NewSmsFeedbackPendingRepository(db)
 	incidentService.SetActionExecutor(services.NewActionExecutor(incidentRepo, userRepo, notificationService, smsFeedbackPendingRepo))
 	incidentService.SetPublicFeedbackRepo(publicFeedbackRepo)
@@ -564,6 +581,12 @@ func main() {
 	// Auth routes
 	auth := v1.Group("/auth")
 	auth.Post("/register", userHandler.Register)
+	passCodeHandler := handlers.NewPassCodeHandler(services.NewPassCodeService(db, userRepo, jwtManager, sessionStore), redisClient)
+	auth.Post("/login/passcode", passCodeHandler.Login)
+	dispatchProxy := handlers.NewDispatchProxy(cfg.Registry.BaseURL)
+	dispatchProxy.SetUsers(userRepo)
+	dispatchProxy.SetInAppNotifier(handlers.NewInAppNotifier(notificationService, userRepo))
+	auth.Get("/unit/:unitId/user", handlers.NewUnitUserHandler(dispatchProxy, userRepo).GetByUnitID)
 	auth.Post("/sso/register", ssoHandler.SSORegister)
 	auth.Post("/login", loginRateLimitMiddleware, userHandler.Login)
 	auth.Post("/sso/login", nafathLoginHandler.BlockWhenEnabled(), ssoHandler.SSOLogin)
@@ -602,6 +625,8 @@ func main() {
 	users.Put("/me/password", authMiddleware.Authenticate(), userHandler.ChangePassword)
 	users.Delete("/me", authMiddleware.Authenticate(), userHandler.DeleteAccount)
 	users.Put("/:userExtID/status", userHandler.UpdateUserCallStatus)
+	users.Put("/:userID/passcode", authMiddleware.Authenticate(), authMiddleware.RequirePermission("users:update"), passCodeHandler.Set)
+	users.Delete("/:userID/passcode", authMiddleware.Authenticate(), authMiddleware.RequirePermission("users:update"), passCodeHandler.Remove)
 	users.Put("/:userID/password", authMiddleware.Authenticate(), authMiddleware.RequirePermission("users:reset_password"), userHandler.AdminResetPassword)
 
 	// Incident drafts: owner-only, so a creator permission is enough. Own group, not under
@@ -696,6 +721,16 @@ func main() {
 	incidents.Post("/merge/bulk-unmerge", authMiddleware.RequirePermission("incidents:merge"), incidentMergeHandler.BulkUnmergeIncidents)
 	incidents.Get("/merge/:id/merged", authMiddleware.RequirePermission("incidents:view"), incidentMergeHandler.GetMergedIncidents)
 	incidents.Get("/merge/can-merge", authMiddleware.RequirePermission("incidents:view"), incidentMergeHandler.CanMerge)
+
+	// Dispatch Management. Registry stores units, unit types, and fire stations.
+	// These routes check the Automax login and forward the call.
+	dispatchAPI := v1.Group("/dispatch", authMiddleware.Authenticate(), licenseMiddleware.RequireLicensedFeature(string(licensing.FeatureDispatch)))
+	dispatchAPI.Post("/fcm/push", authMiddleware.RequirePermission("dispatch:create"), dispatchProxy.ForwardDrivers(fcmService, incidentRepo))
+	dispatchAPI.Post("/fire-station-alerts", authMiddleware.RequirePermission("dispatch:create"), dispatchProxy.ForwardFireStationAlerts(zetronAlarm, incidentRepo))
+	dispatchAPI.Get("/*", authMiddleware.RequirePermission("dispatch:view"), dispatchProxy.Forward)
+	dispatchAPI.Post("/*", authMiddleware.RequirePermission("dispatch:create"), dispatchProxy.Forward)
+	dispatchAPI.Put("/*", authMiddleware.RequirePermission("dispatch:update"), dispatchProxy.Forward)
+	dispatchAPI.Delete("/*", authMiddleware.RequirePermission("dispatch:delete"), dispatchProxy.Forward)
 
 	// Attachment download route (unified for incidents and notifications)
 	attachments := v1.Group("/attachments", authMiddleware.Authenticate())
