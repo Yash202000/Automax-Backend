@@ -317,7 +317,7 @@ type DatabaseConfig struct {
 	SSLMode  string
 
 	MaxOpenConns       int // env: DB_MAX_OPEN_CONNS
-	MaxIdleConns       int // env: DB_MIN_IDLE_CONNS (connections kept warm)
+	MaxIdleConns       int // env: DB_MAX_IDLE_CONNS (max idle connections retained in the pool)
 	ConnMaxLifetimeMin int // env: DB_CONN_MAX_LIFETIME_MIN
 	ConnMaxIdleTimeMin int // env: DB_CONN_MAX_IDLE_TIME_MIN
 }
@@ -460,7 +460,7 @@ func Load() *Config {
 			SSLMode:  getEnv("DB_SSLMODE", "disable"),
 
 			MaxOpenConns:       getEnvAsInt("DB_MAX_OPEN_CONNS", 25),
-			MaxIdleConns:       getEnvAsInt("DB_MIN_IDLE_CONNS", 5),
+			MaxIdleConns:       getEnvAsInt("DB_MAX_IDLE_CONNS", 5),
 			ConnMaxLifetimeMin: getEnvAsInt("DB_CONN_MAX_LIFETIME_MIN", 30),
 			ConnMaxIdleTimeMin: getEnvAsInt("DB_CONN_MAX_IDLE_TIME_MIN", 5),
 		},
