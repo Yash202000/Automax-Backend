@@ -21,9 +21,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// maxAlarmStations bounds one alarm request (each station is a few console
-// commands, sent one after another).
-const maxAlarmStations = 50
+// maxAlarmStations bounds the Zetron part of one alarm request (each station
+// is a few console commands, sent one after another, within
+// stationAlarmTimeout). It applies to "all" too: stations past the limit are
+// reported as failed so the dispatcher can alert them in another request.
+// A var so tests can lower it.
+var maxAlarmStations = 50
 
 // stationAlarmTimeout bounds the whole Zetron part of one request. It is not
 // tied to the HTTP request: an alarm in progress finishes even if the
@@ -209,9 +212,14 @@ func (h *DispatchProxy) alarmStations(ctx context.Context, alarm services.Zetron
 			fail("", "", "Could not load the fire stations from the dispatch service")
 		}
 		for _, sp := range list {
-			if sp.IsActive == nil || *sp.IsActive {
-				addTarget(sp)
+			if sp.IsActive != nil && !*sp.IsActive {
+				continue
 			}
+			if len(targets) >= maxAlarmStations {
+				fail(sp.ID, sp.Name, fmt.Sprintf("Not alerted: one alarm covers at most %d fire stations; alert this station separately", maxAlarmStations))
+				continue
+			}
+			addTarget(sp)
 		}
 	} else {
 		for _, id := range ids {

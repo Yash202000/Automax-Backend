@@ -212,6 +212,23 @@ func TestFireStationAlertsAllUsesActiveStations(t *testing.T) {
 	}
 }
 
+func TestFireStationAlertsAllIsCappedAtStationLimit(t *testing.T) {
+	old := maxAlarmStations
+	maxAlarmStations = 1
+	t.Cleanup(func() { maxAlarmStations = old })
+
+	registry, _ := fakeRegistry(t, http.StatusOK)
+	alarm := &fakeAlarm{}
+	_, out, raw := postAlarm(t, registry.URL, alarm, &alarmIncidentRepo{}, `{"all":true}`)
+	if len(alarm.calls) != 1 || len(alarm.calls[0]) != 1 {
+		t.Fatalf("all=true must send at most maxAlarmStations to Zetron: %s", raw)
+	}
+	if len(out.Zetron.Results) != 2 || out.Zetron.AllSent || out.Zetron.Failed != 1 ||
+		!strings.Contains(out.Zetron.Results[1].Error, "at most 1 fire stations") {
+		t.Fatalf("station over the limit should be reported as failed: %s", raw)
+	}
+}
+
 func TestFireStationAlertsWithoutZetronIsUnchanged(t *testing.T) {
 	registry, bodies := fakeRegistry(t, http.StatusOK)
 	status, _, raw := postAlarm(t, registry.URL, nil, &alarmIncidentRepo{}, `{"service_point_ids":["st-1"],"all":false}`)
