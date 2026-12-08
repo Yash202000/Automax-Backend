@@ -159,7 +159,9 @@ func TestFireStationAlertsAlsoSoundsZetron(t *testing.T) {
 
 	status, out, raw := postAlarm(t, registry.URL, alarm, repo,
 		`{"service_point_ids":["st-1","st-2","missing","st-1"],"all":false,"incident_id":"`+incidentID+`"}`)
-	if status != http.StatusOK || !out.Success || out.Message != "fire stations alerted" {
+	// 2 of 3 stations got no alarm, so the overall outcome is a failure even
+	// though Registry answered success.
+	if status != http.StatusOK || out.Success || out.Message != "Zetron alarm failed for 2 of 3 fire station(s)" {
 		t.Fatalf("status %d body %s", status, raw)
 	}
 	if len(*bodies) != 1 || !strings.Contains((*bodies)[0], `"service_point_ids"`) {
@@ -188,6 +190,14 @@ func TestFireStationAlertsAlsoSoundsZetron(t *testing.T) {
 	if len(repo.revs) != 1 || !strings.Contains(repo.revs[0].ActionDescription, "Khobar-1: sent") ||
 		!strings.Contains(repo.revs[0].ActionDescription, "Dammam-3: failed") {
 		t.Errorf("revisions = %+v", repo.revs)
+	}
+}
+
+func TestFireStationAlertsKeepsRegistrySuccessWhenAllSent(t *testing.T) {
+	registry, _ := fakeRegistry(t, http.StatusOK)
+	status, out, raw := postAlarm(t, registry.URL, &fakeAlarm{}, &alarmIncidentRepo{}, `{"service_point_ids":["st-1"]}`)
+	if status != http.StatusOK || !out.Success || out.Message != "fire stations alerted" || !out.Zetron.AllSent {
+		t.Fatalf("status %d body %s", status, raw)
 	}
 }
 

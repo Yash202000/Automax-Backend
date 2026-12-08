@@ -1352,6 +1352,17 @@ func (h *IncidentHandler) ExecuteTransition(c *fiber.Ctx) error {
 		})
 	}
 
+	// Assigning a unit writes to Registry, which the dispatch routes guard
+	// with dispatch:update; incidents:transition alone must not allow it.
+	// Checked before the transition so a refused request changes nothing.
+	req.UnitID = strings.TrimSpace(req.UnitID)
+	if req.UnitID != "" {
+		user, ok := c.Locals(constants.ContextKeys.User).(*models.User)
+		if !ok || user == nil || !user.HasPermission("dispatch:update") {
+			return utils.ErrorResponse(c, fiber.StatusForbidden, "dispatch:update permission is required to assign a unit")
+		}
+	}
+
 	userID := c.Locals(constants.ContextKeys.UserID).(uuid.UUID)
 	roleIDs := h.getUserRoleIDs(c)
 

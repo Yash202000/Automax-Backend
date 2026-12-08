@@ -179,6 +179,15 @@ func (h *DispatchProxy) ForwardFireStationAlerts(alarm services.ZetronStationAla
 			return nil
 		}
 		envelope["zetron"] = report
+		// Registry accepting the alert is not enough: if any station got no
+		// radio alarm, the overall outcome is a failure so callers that only
+		// read "success" do not report the stations as alerted. The HTTP
+		// status stays Registry's (its alert did happen; a retry would
+		// alert twice) and the per-station detail is in "zetron".
+		if report.Failed > 0 {
+			envelope["success"] = false
+			envelope["message"] = fmt.Sprintf("Zetron alarm failed for %d of %d fire station(s)", report.Failed, len(report.Results))
+		}
 		merged, err := json.Marshal(envelope)
 		if err != nil {
 			return nil
