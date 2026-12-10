@@ -202,7 +202,11 @@ func (s *incidentService) prepareNazahaEdit(ctx context.Context, incident *model
 	setText("caller_number", "Caller Number", req.CallerNumber, &incident.CallerNumber)
 	setText("content", "Content", req.Content, &incident.Content)
 	setText("notes", "Notes", req.Notes, &incident.Notes)
-	setText("street", "Street", req.Street, &incident.Street)
+	setText("street", "Region", req.Street, &incident.Street)
+	if req.AdditionalLocationDetails != nil {
+		details := strings.TrimSpace(*req.AdditionalLocationDetails)
+		setText("additional_location_details", "Additional Location Details", &details, &incident.AdditionalLocationDetails)
+	}
 
 	setID := func(field, label string, newID *uuid.UUID, current **uuid.UUID) {
 		if sameUUID(newID, *current) {

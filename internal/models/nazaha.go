@@ -35,7 +35,7 @@ const (
 var NazahaWorkflowFields = []string{
 	"reporter_phone", "previous_report_ids", "linked_incident_number", "concerned_authority_id",
 	"reporter_mobile", "reporter_nationality", "reporter_national_id", "reporter_address",
-	"reporter_gender", "content", "notes", "street",
+	"reporter_gender", "content", "notes", "street", "additional_location_details",
 }
 
 // NazahaFieldErrorKey returns the request field an error for a workflow field goes on.
@@ -76,6 +76,8 @@ func (r *IncidentCreateRequest) NazahaFieldValue(field string) string {
 		return r.Notes
 	case "street":
 		return r.Street
+	case "additional_location_details":
+		return r.AdditionalLocationDetails
 	}
 	return ""
 }
@@ -85,7 +87,7 @@ func (r *IncidentCreateRequest) TrimNazahaFields() {
 	for _, f := range []*string{
 		&r.CallerNumber, &r.LinkedIncidentNumber, &r.ReporterName, &r.ReporterNationalID,
 		&r.ReporterPhone, &r.ReporterAddress, &r.ReporterEmail, &r.ReporterGender,
-		&r.Content, &r.Notes, &r.City, &r.Street, &r.Description, &r.Comment,
+		&r.Content, &r.Notes, &r.City, &r.Street, &r.AdditionalLocationDetails, &r.Description, &r.Comment,
 	} {
 		*f = strings.TrimSpace(*f)
 	}
@@ -104,6 +106,7 @@ func (r *IncidentCreateRequest) TrimNazahaFields() {
 // ClearNazahaFields empties the Nazaha fields (used for other clients).
 func (r *IncidentCreateRequest) ClearNazahaFields() {
 	r.CallerNumber, r.LinkedIncidentNumber, r.Content, r.Notes, r.Street = "", "", "", "", ""
+	r.AdditionalLocationDetails = ""
 	r.ConcernedAuthorityID, r.ReporterNationalityID, r.LinkedIncidentID = nil, nil, nil
 	r.PreviousReportIDs = nil
 	r.ReporterNationalID, r.ReporterGender, r.ReporterAddress = "", "", ""

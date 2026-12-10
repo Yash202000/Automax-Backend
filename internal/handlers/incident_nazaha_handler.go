@@ -251,6 +251,7 @@ func (h *IncidentHandler) checkNazahaEdit(c *fiber.Ctx, id uuid.UUID, req *model
 			"concerned_authority_id": req.ConcernedAuthorityID, "reporter_nationality": req.ReporterNationalityID,
 			"reporter_national_id": req.ReporterNationalID, "reporter_address": req.ReporterAddress,
 			"reporter_gender": req.ReporterGender, "content": req.Content, "notes": req.Notes, "street": req.Street,
+			"additional_location_details": req.AdditionalLocationDetails,
 		}
 		for _, field := range required {
 			if v, ok := sent[field]; ok && v != nil && strings.TrimSpace(*v) == "" {

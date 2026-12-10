@@ -918,12 +918,13 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 		RecordType:         recordType,
 		Source:             req.Source,
 		// Nazaha fields (empty for other clients).
-		CallerNumber:         req.CallerNumber,
-		LinkedIncidentID:     req.LinkedIncidentID,
-		ConcernedAuthorityID: parseUUIDPtr(derefTrim(req.ConcernedAuthorityID)),
-		Content:              req.Content,
-		Notes:                req.Notes,
-		Street:               req.Street,
+		CallerNumber:              req.CallerNumber,
+		LinkedIncidentID:          req.LinkedIncidentID,
+		ConcernedAuthorityID:      parseUUIDPtr(derefTrim(req.ConcernedAuthorityID)),
+		Content:                   req.Content,
+		Notes:                     req.Notes,
+		Street:                    req.Street,
+		AdditionalLocationDetails: req.AdditionalLocationDetails,
 	}
 
 	// EPM940 and Nazaha keep the reporter on the linked contact only.
