@@ -474,6 +474,8 @@ type IncidentCreateRequest struct {
 	ReporterNationalityID *string `json:"reporter_nationality_id"`
 	ReporterGender        string  `json:"reporter_gender" validate:"omitempty,oneof=male female"`
 	ReporterAddress       string  `json:"reporter_address" validate:"omitempty,max=500"`
+	ReporterWorkAddress   string  `json:"reporter_work_address" validate:"omitempty,max=500"`
+	ReporterHomePhone     string  `json:"reporter_home_phone" validate:"omitempty,max=20"`
 	// LinkedIncidentID is set by the handler from LinkedIncidentNumber.
 	LinkedIncidentID *uuid.UUID `json:"-"`
 
@@ -526,6 +528,8 @@ type IncidentUpdateRequest struct {
 	ReporterNationalityID     *string   `json:"reporter_nationality_id,omitempty"`
 	ReporterGender            *string   `json:"reporter_gender,omitempty" validate:"omitempty,oneof=male female"`
 	ReporterAddress           *string   `json:"reporter_address,omitempty" validate:"omitempty,max=500"`
+	ReporterWorkAddress       *string   `json:"reporter_work_address,omitempty" validate:"omitempty,max=500"`
+	ReporterHomePhone         *string   `json:"reporter_home_phone,omitempty" validate:"omitempty,max=20"`
 	AdditionalLocationDetails *string   `json:"additional_location_details,omitempty" validate:"omitempty,max=2000"`
 }
 

@@ -34,6 +34,8 @@ type User struct {
 	Nationality                 *LookupValue     `gorm:"foreignKey:NationalityID" json:"nationality,omitempty"`
 	Gender                      string           `gorm:"size:10;not null;default:''" json:"gender"`
 	Address                     string           `gorm:"size:500;not null;default:''" json:"address"`
+	WorkAddress                 string           `gorm:"size:500;not null;default:''" json:"work_address"`
+	HomePhone                   string           `gorm:"size:20;not null;default:''" json:"home_phone"`
 	Avatar                      string           `gorm:"size:500" json:"avatar"`
 	DepartmentID                *uuid.UUID       `gorm:"type:uuid;index" json:"department_id"`
 	Department                  *Department      `gorm:"foreignKey:DepartmentID" json:"department,omitempty"`
@@ -383,6 +385,8 @@ type UserResponse struct {
 	Nationality                 *LookupValueResponse     `json:"nationality,omitempty"`
 	Gender                      string                   `json:"gender,omitempty"`
 	Address                     string                   `json:"address,omitempty"`
+	WorkAddress                 string                   `json:"work_address,omitempty"`
+	HomePhone                   string                   `json:"home_phone,omitempty"`
 	Email                       string                   `json:"email"`
 	Username                    string                   `json:"username"`
 	FirstName                   string                   `json:"first_name"`
@@ -566,6 +570,8 @@ func ToUserResponse(user *User) UserResponse {
 		NationalityID:   user.NationalityID,
 		Gender:          user.Gender,
 		Address:         user.Address,
+		WorkAddress:     user.WorkAddress,
+		HomePhone:       user.HomePhone,
 		Email:           user.Email,
 		Username:        user.Username,
 		FirstName:       user.FirstName,
