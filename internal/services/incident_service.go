@@ -925,6 +925,9 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 		Notes:                     req.Notes,
 		Street:                    req.Street,
 		AdditionalLocationDetails: req.AdditionalLocationDetails,
+		ReportRegion:              req.ReportRegion,
+		ReportCity:                req.ReportCity,
+		ReportAddress:             req.ReportAddress,
 	}
 
 	// EPM940 and Nazaha keep the reporter on the linked contact only.
