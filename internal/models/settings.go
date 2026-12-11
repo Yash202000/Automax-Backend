@@ -257,6 +257,24 @@ type SettingsResponse struct {
 	// strings for several, e.g. {"logo": "https://host/.../preview", "gallery": ["...", "..."]}.
 	// Configs without images are left out. See SettingsAttachmentsMap.
 	SettingsAttachments map[string]any `json:"settings_attachments"`
+
+	// SettingsModule maps the name of each public config in the "settings" module (current
+	// environment) to its stored value. See SettingsModuleMap.
+	SettingsModule map[string]any `json:"settings_module"`
+}
+
+// SettingsModuleMap builds the settings_module value from the public configs of the "settings"
+// module: config name -> stored JSON value. Configs with an empty or invalid value are skipped.
+// The result is never nil, so it encodes as {}.
+func SettingsModuleMap(configs []ConfigBriefResponse) map[string]any {
+	out := make(map[string]any, len(configs))
+	for _, c := range configs {
+		if len(c.Value) == 0 || !json.Valid(c.Value) {
+			continue
+		}
+		out[c.Name] = json.RawMessage(c.Value)
+	}
+	return out
 }
 
 // SettingsAttachmentsMap builds the settings_attachments value from the public attachment configs of
