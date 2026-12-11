@@ -139,6 +139,12 @@ func nazahaReporterUserUpdates(user *models.User, req *models.IncidentCreateRequ
 	if req.ReporterAddress != "" && (user == nil || user.Address != req.ReporterAddress) {
 		updates["address"] = req.ReporterAddress
 	}
+	if req.ReporterWorkAddress != "" && (user == nil || user.WorkAddress != req.ReporterWorkAddress) {
+		updates["work_address"] = req.ReporterWorkAddress
+	}
+	if req.ReporterHomePhone != "" && (user == nil || user.HomePhone != req.ReporterHomePhone) {
+		updates["home_phone"] = req.ReporterHomePhone
+	}
 	if user != nil && !IsNationalID(user.NationalID) && IsNationalID(req.ReporterNationalID) {
 		updates["national_id"] = req.ReporterNationalID
 	}
@@ -156,7 +162,7 @@ func nazahaReporterUserUpdates(user *models.User, req *models.IncidentCreateRequ
 func hasNazahaReporterDetails(req *models.IncidentCreateRequest) bool {
 	for _, v := range []string{
 		req.ReporterName, req.ReporterPhone, req.ReporterEmail, req.ReporterNationalID,
-		req.ReporterGender, req.ReporterAddress,
+		req.ReporterGender, req.ReporterAddress, req.ReporterWorkAddress, req.ReporterHomePhone,
 	} {
 		if v != "" {
 			return true
@@ -202,7 +208,11 @@ func (s *incidentService) prepareNazahaEdit(ctx context.Context, incident *model
 	setText("caller_number", "Caller Number", req.CallerNumber, &incident.CallerNumber)
 	setText("content", "Content", req.Content, &incident.Content)
 	setText("notes", "Notes", req.Notes, &incident.Notes)
-	setText("street", "Street", req.Street, &incident.Street)
+	setText("street", "Region", req.Street, &incident.Street)
+	if req.AdditionalLocationDetails != nil {
+		details := strings.TrimSpace(*req.AdditionalLocationDetails)
+		setText("additional_location_details", "Additional Location Details", &details, &incident.AdditionalLocationDetails)
+	}
 
 	setID := func(field, label string, newID *uuid.UUID, current **uuid.UUID) {
 		if sameUUID(newID, *current) {
@@ -256,6 +266,8 @@ func (s *incidentService) prepareNazahaEdit(ctx context.Context, incident *model
 		ReporterNationalityID: req.ReporterNationalityID,
 		ReporterGender:        derefTrim(req.ReporterGender),
 		ReporterAddress:       derefTrim(req.ReporterAddress),
+		ReporterWorkAddress:   derefTrim(req.ReporterWorkAddress),
+		ReporterHomePhone:     derefTrim(req.ReporterHomePhone),
 	}
 	req.ReporterName, req.ReporterPhone, req.ReporterEmail = "", "", ""
 	if !hasNazahaReporterDetails(reporter) {

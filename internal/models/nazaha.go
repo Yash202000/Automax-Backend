@@ -35,7 +35,8 @@ const (
 var NazahaWorkflowFields = []string{
 	"reporter_phone", "previous_report_ids", "linked_incident_number", "concerned_authority_id",
 	"reporter_mobile", "reporter_nationality", "reporter_national_id", "reporter_address",
-	"reporter_gender", "content", "notes", "street",
+	"reporter_gender", "content", "notes", "street", "additional_location_details",
+	"reporter_work_address", "reporter_home_phone",
 }
 
 // NazahaFieldErrorKey returns the request field an error for a workflow field goes on.
@@ -68,6 +69,10 @@ func (r *IncidentCreateRequest) NazahaFieldValue(field string) string {
 		return r.ReporterNationalID
 	case "reporter_address":
 		return r.ReporterAddress
+	case "reporter_work_address":
+		return r.ReporterWorkAddress
+	case "reporter_home_phone":
+		return r.ReporterHomePhone
 	case "reporter_gender":
 		return r.ReporterGender
 	case "content":
@@ -76,6 +81,8 @@ func (r *IncidentCreateRequest) NazahaFieldValue(field string) string {
 		return r.Notes
 	case "street":
 		return r.Street
+	case "additional_location_details":
+		return r.AdditionalLocationDetails
 	}
 	return ""
 }
@@ -84,8 +91,8 @@ func (r *IncidentCreateRequest) NazahaFieldValue(field string) string {
 func (r *IncidentCreateRequest) TrimNazahaFields() {
 	for _, f := range []*string{
 		&r.CallerNumber, &r.LinkedIncidentNumber, &r.ReporterName, &r.ReporterNationalID,
-		&r.ReporterPhone, &r.ReporterAddress, &r.ReporterEmail, &r.ReporterGender,
-		&r.Content, &r.Notes, &r.City, &r.Street, &r.Description, &r.Comment,
+		&r.ReporterPhone, &r.ReporterAddress, &r.ReporterWorkAddress, &r.ReporterHomePhone, &r.ReporterEmail, &r.ReporterGender,
+		&r.Content, &r.Notes, &r.City, &r.Street, &r.AdditionalLocationDetails, &r.Description, &r.Comment,
 	} {
 		*f = strings.TrimSpace(*f)
 	}
@@ -104,9 +111,11 @@ func (r *IncidentCreateRequest) TrimNazahaFields() {
 // ClearNazahaFields empties the Nazaha fields (used for other clients).
 func (r *IncidentCreateRequest) ClearNazahaFields() {
 	r.CallerNumber, r.LinkedIncidentNumber, r.Content, r.Notes, r.Street = "", "", "", "", ""
+	r.AdditionalLocationDetails = ""
 	r.ConcernedAuthorityID, r.ReporterNationalityID, r.LinkedIncidentID = nil, nil, nil
 	r.PreviousReportIDs = nil
 	r.ReporterNationalID, r.ReporterGender, r.ReporterAddress = "", "", ""
+	r.ReporterWorkAddress, r.ReporterHomePhone = "", ""
 }
 
 func derefString(s *string) string {
@@ -157,6 +166,8 @@ type ReporterDetailsResponse struct {
 	ReporterNationality *LookupValueResponse `json:"reporter_nationality,omitempty"`
 	ReporterGender      string               `json:"reporter_gender"`
 	ReporterAddress     string               `json:"reporter_address"`
+	ReporterWorkAddress string               `json:"reporter_work_address"`
+	ReporterHomePhone   string               `json:"reporter_home_phone"`
 }
 
 // ToReporterDetailsResponse returns the reporter details from the contact,
@@ -167,10 +178,12 @@ func ToReporterDetailsResponse(i *Incident) ReporterDetailsResponse {
 		return ReporterDetailsResponse{}
 	}
 	resp := ReporterDetailsResponse{
-		ReporterName:    strings.Join(strings.Fields(u.FirstName+" "+u.MiddleName+" "+u.LastName), " "),
-		ReporterPhone:   u.Phone,
-		ReporterGender:  u.Gender,
-		ReporterAddress: u.Address,
+		ReporterName:        strings.Join(strings.Fields(u.FirstName+" "+u.MiddleName+" "+u.LastName), " "),
+		ReporterPhone:       u.Phone,
+		ReporterGender:      u.Gender,
+		ReporterAddress:     u.Address,
+		ReporterWorkAddress: u.WorkAddress,
+		ReporterHomePhone:   u.HomePhone,
 	}
 	if u.Nationality != nil {
 		nationality := ToLookupValueResponse(u.Nationality)

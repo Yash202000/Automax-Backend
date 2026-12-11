@@ -25,6 +25,9 @@ import (
 // Caller number: digits only, with an optional leading "+".
 var nazahaCallerNumberPattern = regexp.MustCompile(`^\+?[0-9]{3,20}$`)
 
+// Home phone: a full phone number of 7 to 15 digits, with an optional leading "+".
+var nazahaHomePhonePattern = regexp.MustCompile(`^\+?[0-9]{7,15}$`)
+
 // ListCallerPreviousReports returns the earlier incidents of a caller number.
 func (h *IncidentHandler) ListCallerPreviousReports(c *fiber.Ctx) error {
 	ctx := c.UserContext()
@@ -115,6 +118,9 @@ func validateNazahaFields(ctx context.Context, req *models.IncidentCreateRequest
 
 	if req.CallerNumber != "" && !nazahaCallerNumberPattern.MatchString(req.CallerNumber) {
 		errs["CallerNumber"] = i18n.T(ctx, "invalid_caller_number")
+	}
+	if req.ReporterHomePhone != "" && !nazahaHomePhonePattern.MatchString(req.ReporterHomePhone) {
+		errs["ReporterHomePhone"] = i18n.T(ctx, "invalid_home_phone")
 	}
 	if req.ReporterNationalID != "" && !services.IsNationalID(req.ReporterNationalID) {
 		errs["ReporterNationalID"] = i18n.T(ctx, "national_id_invalid")
@@ -215,7 +221,8 @@ func (h *IncidentHandler) checkNazahaEdit(c *fiber.Ctx, id uuid.UUID, req *model
 
 	reporterSent := req.ReporterName != "" || req.ReporterPhone != "" || req.ReporterEmail != "" ||
 		req.ReporterNationalID != nil || req.ReporterNationalityID != nil ||
-		req.ReporterGender != nil || req.ReporterAddress != nil
+		req.ReporterGender != nil || req.ReporterAddress != nil ||
+		req.ReporterWorkAddress != nil || req.ReporterHomePhone != nil
 	hidden := incident.CooperationStatus == models.CooperationStatusUncooperative ||
 		(req.CooperationStatus != nil && *req.CooperationStatus == models.CooperationStatusUncooperative)
 	if reporterSent && hidden {
@@ -239,6 +246,7 @@ func (h *IncidentHandler) checkNazahaEdit(c *fiber.Ctx, id uuid.UUID, req *model
 	fieldErrors := validateNazahaFields(ctx, &models.IncidentCreateRequest{
 		CallerNumber:       deref(req.CallerNumber),
 		ReporterNationalID: strings.TrimSpace(deref(req.ReporterNationalID)),
+		ReporterHomePhone:  strings.TrimSpace(deref(req.ReporterHomePhone)),
 	})
 
 	// Fields the workflow requires may not be cleared.
@@ -251,6 +259,9 @@ func (h *IncidentHandler) checkNazahaEdit(c *fiber.Ctx, id uuid.UUID, req *model
 			"concerned_authority_id": req.ConcernedAuthorityID, "reporter_nationality": req.ReporterNationalityID,
 			"reporter_national_id": req.ReporterNationalID, "reporter_address": req.ReporterAddress,
 			"reporter_gender": req.ReporterGender, "content": req.Content, "notes": req.Notes, "street": req.Street,
+			"additional_location_details": req.AdditionalLocationDetails,
+			"reporter_work_address":       req.ReporterWorkAddress,
+			"reporter_home_phone":         req.ReporterHomePhone,
 		}
 		for _, field := range required {
 			if v, ok := sent[field]; ok && v != nil && strings.TrimSpace(*v) == "" {

@@ -215,6 +215,7 @@ var messages = map[string][2]string{
 
 	// ── Nazaha create-incident screen ────────────────────────────────────────
 	"invalid_caller_number":                {"Caller number must contain digits only", "يجب أن يحتوي رقم المتصل على أرقام فقط"},
+	"invalid_home_phone":                   {"Enter a valid home phone number (7 to 15 digits)", "أدخل رقم هاتف منزل صحيح (من 7 إلى 15 رقماً)"},
 	"invalid_nationality":                  {"Select a valid nationality", "اختر جنسية صالحة"},
 	"invalid_mobile":                       {"Enter a valid mobile number of 8 to 15 digits", "أدخل رقم جوال صالحاً من 8 إلى 15 رقماً"},
 	"empty_workflow":                       {"The selected workflow has no states configured", "سير العمل المحدد لا يحتوي على حالات"},

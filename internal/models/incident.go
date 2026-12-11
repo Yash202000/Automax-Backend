@@ -138,14 +138,15 @@ type Incident struct {
 	CooperationStatus string `gorm:"size:50;not null;default:'';column:cooperation_status" json:"cooperation_status"`
 
 	// Nazaha fields (empty for other clients).
-	CallerNumber         string       `gorm:"size:20;index" json:"caller_number"`
-	LinkedIncidentID     *uuid.UUID   `gorm:"type:uuid;index" json:"linked_incident_id"`
-	LinkedIncident       *Incident    `gorm:"foreignKey:LinkedIncidentID" json:"linked_incident,omitempty"`
-	ConcernedAuthorityID *uuid.UUID   `gorm:"type:uuid;index" json:"concerned_authority_id"`
-	ConcernedAuthority   *LookupValue `gorm:"foreignKey:ConcernedAuthorityID" json:"concerned_authority,omitempty"`
-	Content              string       `gorm:"type:text" json:"content"`
-	Notes                string       `gorm:"type:text" json:"notes"`
-	Street               string       `gorm:"size:255" json:"street"`
+	CallerNumber              string       `gorm:"size:20;index" json:"caller_number"`
+	LinkedIncidentID          *uuid.UUID   `gorm:"type:uuid;index" json:"linked_incident_id"`
+	LinkedIncident            *Incident    `gorm:"foreignKey:LinkedIncidentID" json:"linked_incident,omitempty"`
+	ConcernedAuthorityID      *uuid.UUID   `gorm:"type:uuid;index" json:"concerned_authority_id"`
+	ConcernedAuthority        *LookupValue `gorm:"foreignKey:ConcernedAuthorityID" json:"concerned_authority,omitempty"`
+	Content                   string       `gorm:"type:text" json:"content"`
+	Notes                     string       `gorm:"type:text" json:"notes"`
+	Street                    string       `gorm:"size:255" json:"street"` // shown as "Region"
+	AdditionalLocationDetails string       `gorm:"type:text;not null;default:''" json:"additional_location_details"`
 	// Nazaha keeps reporter details on the contact (Reporter), not here.
 
 	// CreatedByID is the ID of the authenticated user who created the record
@@ -460,18 +461,21 @@ type IncidentCreateRequest struct {
 
 	// Nazaha fields, cleared for other clients. The lookup IDs have no uuid tag so
 	// "" is allowed; the Nazaha checks validate them.
-	CallerNumber         string   `json:"caller_number" validate:"omitempty,max=20"`
-	LinkedIncidentNumber string   `json:"linked_incident_number" validate:"omitempty,max=50"`
-	ConcernedAuthorityID *string  `json:"concerned_authority_id"`
-	PreviousReportIDs    []string `json:"previous_report_ids" validate:"omitempty,dive,uuid"`
-	Content              string   `json:"content"`
-	Notes                string   `json:"notes" validate:"omitempty,max=2000"`
-	Street               string   `json:"street" validate:"omitempty,max=255"`
+	CallerNumber              string   `json:"caller_number" validate:"omitempty,max=20"`
+	LinkedIncidentNumber      string   `json:"linked_incident_number" validate:"omitempty,max=50"`
+	ConcernedAuthorityID      *string  `json:"concerned_authority_id"`
+	PreviousReportIDs         []string `json:"previous_report_ids" validate:"omitempty,dive,uuid"`
+	Content                   string   `json:"content"`
+	Notes                     string   `json:"notes" validate:"omitempty,max=2000"`
+	Street                    string   `json:"street" validate:"omitempty,max=255"`
+	AdditionalLocationDetails string   `json:"additional_location_details" validate:"omitempty,max=2000"`
 	// Saved on the reporter's contact.
 	ReporterNationalID    string  `json:"reporter_national_id"`
 	ReporterNationalityID *string `json:"reporter_nationality_id"`
 	ReporterGender        string  `json:"reporter_gender" validate:"omitempty,oneof=male female"`
 	ReporterAddress       string  `json:"reporter_address" validate:"omitempty,max=500"`
+	ReporterWorkAddress   string  `json:"reporter_work_address" validate:"omitempty,max=500"`
+	ReporterHomePhone     string  `json:"reporter_home_phone" validate:"omitempty,max=20"`
 	// LinkedIncidentID is set by the handler from LinkedIncidentNumber.
 	LinkedIncidentID *uuid.UUID `json:"-"`
 
@@ -513,17 +517,20 @@ type IncidentUpdateRequest struct {
 	IvrLinkToken string `json:"ivr_link_token"`
 
 	// Nazaha fields (nil = unchanged, "" = clear). Reporter fields update the contact.
-	CallerNumber          *string   `json:"caller_number,omitempty" validate:"omitempty,max=20"`
-	LinkedIncidentNumber  *string   `json:"linked_incident_number,omitempty" validate:"omitempty,max=50"`
-	ConcernedAuthorityID  *string   `json:"concerned_authority_id,omitempty"`
-	PreviousReportIDs     *[]string `json:"previous_report_ids,omitempty" validate:"omitempty,dive,uuid"`
-	Content               *string   `json:"content,omitempty"`
-	Notes                 *string   `json:"notes,omitempty" validate:"omitempty,max=2000"`
-	Street                *string   `json:"street,omitempty" validate:"omitempty,max=255"`
-	ReporterNationalID    *string   `json:"reporter_national_id,omitempty"`
-	ReporterNationalityID *string   `json:"reporter_nationality_id,omitempty"`
-	ReporterGender        *string   `json:"reporter_gender,omitempty" validate:"omitempty,oneof=male female"`
-	ReporterAddress       *string   `json:"reporter_address,omitempty" validate:"omitempty,max=500"`
+	CallerNumber              *string   `json:"caller_number,omitempty" validate:"omitempty,max=20"`
+	LinkedIncidentNumber      *string   `json:"linked_incident_number,omitempty" validate:"omitempty,max=50"`
+	ConcernedAuthorityID      *string   `json:"concerned_authority_id,omitempty"`
+	PreviousReportIDs         *[]string `json:"previous_report_ids,omitempty" validate:"omitempty,dive,uuid"`
+	Content                   *string   `json:"content,omitempty"`
+	Notes                     *string   `json:"notes,omitempty" validate:"omitempty,max=2000"`
+	Street                    *string   `json:"street,omitempty" validate:"omitempty,max=255"`
+	ReporterNationalID        *string   `json:"reporter_national_id,omitempty"`
+	ReporterNationalityID     *string   `json:"reporter_nationality_id,omitempty"`
+	ReporterGender            *string   `json:"reporter_gender,omitempty" validate:"omitempty,oneof=male female"`
+	ReporterAddress           *string   `json:"reporter_address,omitempty" validate:"omitempty,max=500"`
+	ReporterWorkAddress       *string   `json:"reporter_work_address,omitempty" validate:"omitempty,max=500"`
+	ReporterHomePhone         *string   `json:"reporter_home_phone,omitempty" validate:"omitempty,max=20"`
+	AdditionalLocationDetails *string   `json:"additional_location_details,omitempty" validate:"omitempty,max=2000"`
 }
 
 type IncidentTransitionRequest struct {
@@ -996,13 +1003,14 @@ type IncidentResponse struct {
 	Channel               string                  `json:"channel,omitempty"`
 
 	// Nazaha fields (empty/omitted for other clients).
-	CallerNumber       string               `json:"caller_number,omitempty"`
-	Content            string               `json:"content,omitempty"`
-	Notes              string               `json:"notes,omitempty"`
-	Street             string               `json:"street,omitempty"`
-	ConcernedAuthority *LookupValueResponse `json:"concerned_authority,omitempty"`
-	LinkedIncident     *IncidentRef         `json:"linked_incident,omitempty"`
-	PreviousReports    []IncidentRef        `json:"previous_reports,omitempty"`
+	CallerNumber              string               `json:"caller_number,omitempty"`
+	Content                   string               `json:"content,omitempty"`
+	Notes                     string               `json:"notes,omitempty"`
+	Street                    string               `json:"street,omitempty"`
+	ConcernedAuthority        *LookupValueResponse `json:"concerned_authority,omitempty"`
+	LinkedIncident            *IncidentRef         `json:"linked_incident,omitempty"`
+	PreviousReports           []IncidentRef        `json:"previous_reports,omitempty"`
+	AdditionalLocationDetails string               `json:"additional_location_details,omitempty"`
 	// ReporterHidden is true when the reporter's details were removed (uncooperative).
 	ReporterHidden    bool                        `json:"reporter_hidden,omitempty"`
 	TransitionHistory []TransitionHistoryResponse `json:"transition_history,omitempty"`
@@ -1286,6 +1294,7 @@ func ToIncidentResponse(i *Incident) IncidentResponse {
 		resp.LinkedIncident = &IncidentRef{ID: i.LinkedIncident.ID, IncidentNumber: i.LinkedIncident.IncidentNumber}
 	}
 
+	resp.AdditionalLocationDetails = i.AdditionalLocationDetails
 	hideUncooperativeReporter(&resp)
 
 	return resp
