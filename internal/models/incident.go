@@ -147,6 +147,10 @@ type Incident struct {
 	Notes                     string       `gorm:"type:text" json:"notes"`
 	Street                    string       `gorm:"size:255" json:"street"` // shown as "Region"
 	AdditionalLocationDetails string       `gorm:"type:text;not null;default:''" json:"additional_location_details"`
+	// Report Location section, entered by the agent (separate from the reporter's location).
+	ReportRegion  string `gorm:"size:255;not null;default:''" json:"report_region"`
+	ReportCity    string `gorm:"size:100;not null;default:''" json:"report_city"`
+	ReportAddress string `gorm:"size:500;not null;default:''" json:"report_address"`
 	// Nazaha keeps reporter details on the contact (Reporter), not here.
 
 	// CreatedByID is the ID of the authenticated user who created the record
@@ -469,6 +473,9 @@ type IncidentCreateRequest struct {
 	Notes                     string   `json:"notes" validate:"omitempty,max=2000"`
 	Street                    string   `json:"street" validate:"omitempty,max=255"`
 	AdditionalLocationDetails string   `json:"additional_location_details" validate:"omitempty,max=2000"`
+	ReportRegion              string   `json:"report_region" validate:"omitempty,max=255"`
+	ReportCity                string   `json:"report_city" validate:"omitempty,max=100"`
+	ReportAddress             string   `json:"report_address" validate:"omitempty,max=500"`
 	// Saved on the reporter's contact.
 	ReporterNationalID    string  `json:"reporter_national_id"`
 	ReporterNationalityID *string `json:"reporter_nationality_id"`
@@ -531,6 +538,9 @@ type IncidentUpdateRequest struct {
 	ReporterWorkAddress       *string   `json:"reporter_work_address,omitempty" validate:"omitempty,max=500"`
 	ReporterHomePhone         *string   `json:"reporter_home_phone,omitempty" validate:"omitempty,max=20"`
 	AdditionalLocationDetails *string   `json:"additional_location_details,omitempty" validate:"omitempty,max=2000"`
+	ReportRegion              *string   `json:"report_region,omitempty" validate:"omitempty,max=255"`
+	ReportCity                *string   `json:"report_city,omitempty" validate:"omitempty,max=100"`
+	ReportAddress             *string   `json:"report_address,omitempty" validate:"omitempty,max=500"`
 }
 
 type IncidentTransitionRequest struct {
@@ -1011,6 +1021,9 @@ type IncidentResponse struct {
 	LinkedIncident            *IncidentRef         `json:"linked_incident,omitempty"`
 	PreviousReports           []IncidentRef        `json:"previous_reports,omitempty"`
 	AdditionalLocationDetails string               `json:"additional_location_details,omitempty"`
+	ReportRegion              string               `json:"report_region,omitempty"`
+	ReportCity                string               `json:"report_city,omitempty"`
+	ReportAddress             string               `json:"report_address,omitempty"`
 	// ReporterHidden is true when the reporter's details were removed (uncooperative).
 	ReporterHidden    bool                        `json:"reporter_hidden,omitempty"`
 	TransitionHistory []TransitionHistoryResponse `json:"transition_history,omitempty"`
@@ -1295,6 +1308,7 @@ func ToIncidentResponse(i *Incident) IncidentResponse {
 	}
 
 	resp.AdditionalLocationDetails = i.AdditionalLocationDetails
+	resp.ReportRegion, resp.ReportCity, resp.ReportAddress = i.ReportRegion, i.ReportCity, i.ReportAddress
 	hideUncooperativeReporter(&resp)
 
 	return resp
