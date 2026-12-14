@@ -1405,7 +1405,7 @@ func (s *eoRecordService) update(ctx context.Context, id uuid.UUID, req *models.
 		s.notices.Notify(ctx, t.Key, stored, updated, actor)
 	}
 	if s.rollup != nil {
-		s.rollup.AfterUpdate(ctx, updated, actor)
+		s.rollup.AfterUpdate(eoWithAssigned(ctx, updated.ID, stored, eoFlattenStored(updated)), updated, actor)
 	}
 	return updated, nil
 }

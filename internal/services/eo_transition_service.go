@@ -355,6 +355,7 @@ func (s *eoTransitionService) Execute(ctx context.Context, rec *models.EORecord,
 	ctx = WithEOActor(ctx, actor)
 
 	var updated *models.EORecord
+	var valuesBefore map[string]any
 	err = s.records.Transaction(ctx, func(r repository.EORecordRepository, rt repository.EORecordTypeRepository, timers repository.EOTimerRepository) error {
 		// The row lock is the FIRST statement in the transaction: a
 		// transaction alone does not serialise two transitions under READ
@@ -406,6 +407,7 @@ func (s *eoTransitionService) Execute(ctx context.Context, rec *models.EORecord,
 		// TARGET state so that "required at closure" is asked of the state
 		// being entered.
 		before := eoFlattenStored(fresh)
+		valuesBefore = before
 
 		// Assignment resolution comes before the field changes, so an
 		// assigned_user_id the transition DECLARES as a field change beats
@@ -583,7 +585,7 @@ func (s *eoTransitionService) Execute(ctx context.Context, rec *models.EORecord,
 	if s.notices != nil {
 		s.notices.Notify(ctx, recType.Key, updated, transition, actor)
 	}
-	s.rollupAfterTransition(ctx, recType, caps, updated, transition, actor, input.Comment)
+	s.rollupAfterTransition(eoWithAssigned(ctx, updated.ID, valuesBefore, eoFlattenStored(updated)), recType, caps, updated, transition, actor, input.Comment)
 	return updated, nil
 }
 

@@ -58,6 +58,38 @@ func eoRollupNote(ctx context.Context, reason string) string {
 	return note
 }
 
+type eoAssignedCtxKey struct{}
+
+var eoAssignSignalKeys = []string{"owner", "assigned_user_id"}
+
+func eoWithAssigned(ctx context.Context, id uuid.UUID, before, after map[string]any) context.Context {
+	var changed []string
+	for _, key := range eoAssignSignalKeys {
+		if eoIsEmpty(after[key]) || eoComparable(after[key]) == eoComparable(before[key]) {
+			continue
+		}
+		changed = append(changed, id.String()+":"+key)
+	}
+	if len(changed) == 0 {
+		return ctx
+	}
+	set := map[string]bool{}
+	if prev, ok := ctx.Value(eoAssignedCtxKey{}).(map[string]bool); ok {
+		for k := range prev {
+			set[k] = true
+		}
+	}
+	for _, k := range changed {
+		set[k] = true
+	}
+	return context.WithValue(ctx, eoAssignedCtxKey{}, set)
+}
+
+func eoWasAssigned(ctx context.Context, id uuid.UUID, key string) bool {
+	set, _ := ctx.Value(eoAssignedCtxKey{}).(map[string]bool)
+	return set[id.String()+":"+key]
+}
+
 func eoWithSystemRun(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, eoRollupDepthCtxKey{}, eoRollupDepth(ctx)+1)
 	return context.WithValue(ctx, eoSystemRunCtxKey{}, true)
@@ -759,7 +791,8 @@ func (s *eoTransitionService) runSystem(ctx context.Context, rec *models.EORecor
 }
 
 func eoPlanStarted(ctx context.Context, read EOCapabilityReader, conf eoStatusRollupConfig, rec, plan *models.EORecord) (string, error) {
-	if conf.PlanStartDelegateKey != "" && !eoIsEmpty(eoFlattenStored(rec)[conf.PlanStartDelegateKey]) {
+	if conf.PlanStartDelegateKey != "" && eoWasAssigned(ctx, rec.ID, conf.PlanStartDelegateKey) &&
+		!eoIsEmpty(eoFlattenStored(rec)[conf.PlanStartDelegateKey]) {
 		return "the work was delegated", nil
 	}
 	if conf.PlanStartOwnerKey == "" || conf.PlanStartTaskTypeKey == "" || conf.WorkTypeKey == "" {
@@ -771,7 +804,7 @@ func eoPlanStarted(ctx context.Context, read EOCapabilityReader, conf eoStatusRo
 			if !direct && conf.PlanStartTaskPlanKey != "" && eoIDString(values[conf.PlanStartTaskPlanKey]) != plan.ID.String() {
 				continue
 			}
-			if !eoIsEmpty(values[conf.PlanStartOwnerKey]) {
+			if eoWasAssigned(ctx, tasks[i].ID, conf.PlanStartOwnerKey) && !eoIsEmpty(values[conf.PlanStartOwnerKey]) {
 				return true
 			}
 		}
