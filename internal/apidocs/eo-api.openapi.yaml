@@ -133,8 +133,9 @@ info:
       plans rejected before this change keep theirs. List the decision's `eo_execution_plan` children
       for the version history.
     - The decision's plan-driven steps (`submit_plan`, `resubmit_plan`, `approve_plan`, `reject_plan`,
-      `reopen_plan`, `start_execution`) run automatically from the plan and are never listed by
-      `GET /eo-records/{id}/transitions`.
+      `start_execution`) run automatically from the plan and are never listed by
+      `GET /eo-records/{id}/transitions`. `reopen_plan` (`plan_rejected` → `send_to_plan_adding`) is
+      switched off: a decision enters `send_to_plan_adding` only when the Executive Office asks for a plan.
     - `org_unit_manager` defaults to the head (manager) of `owning_body_id` and may be changed to another
       user of that unit or one of its sub-units (`400`, `org_unit_manager` error otherwise). Changing
       `owning_body_id` without sending a new `org_unit_manager` resets it to the new unit's head.

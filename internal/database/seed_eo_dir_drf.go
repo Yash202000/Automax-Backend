@@ -53,6 +53,7 @@ const (
 	eoDirDrfTaskLockAllStep    = "dir_drf_task_locked_on_submit"
 	eoDirDrfPlanResubmitStep   = "dir_drf_plan_resubmit"
 	eoDirDrfPlanApprovedStep   = "dir_drf_plan_approved_holds"
+	eoDirDrfPlanReopenStep     = "dir_drf_plan_reopen_retired"
 	eoPreviousLinkKey          = "eo_directive_previous"
 )
 
@@ -105,6 +106,7 @@ var eoDirDrfSteps = []eoDirDrfStep{
 	{eoDirDrfTaskLockAllStep, eoDDTaskLockedOnSubmit, "once its plan is submitted a task's fields are read-only; Actual %, evidence and an empty Assigned To stay open"},
 	{eoDirDrfPlanResubmitStep, eoDDPlanResubmit, "a rejected plan can be edited and resubmitted; the decision stays in Plan Rejected until then and moves back to Send to Approve the Plan"},
 	{eoDirDrfPlanApprovedStep, eoDDPlanApprovedHolds, "an approved plan leaves the decision in Plan Approved; it becomes Active once a task of the plan is assigned, the work is delegated or an assignment starts"},
+	{eoDirDrfPlanReopenStep, eoDDPlanReopenRetired, "a decision whose plan is rejected stays in Plan Rejected; Back to plan preparation is switched off"},
 }
 
 var eoDDRetiredDraftingTypes = []string{eoDraftStudyTypeKey, eoDecisionTypeKey, eoObjectionTypeKey}
@@ -2921,4 +2923,16 @@ const eoDDDirectiveRollupPlanStart = `{"obstacle_type_key":"` + eoObstacleTypeKe
 
 func eoDDPlanApprovedHolds(tx *gorm.DB) error {
 	return eoDDReplaceCapabilityConfig(tx, eoDirectiveTypeKey, "status_rollup", eoDDDirectiveRollupPlanStart)
+}
+
+func eoDDPlanReopenRetired(tx *gorm.DB) error {
+	var wf models.Workflow
+	if err := tx.Where("code = ?", eoWorkflowCode(eoDirectiveTypeKey)).Limit(1).Find(&wf).Error; err != nil {
+		return fmt.Errorf("read workflow of %q: %w", eoDirectiveTypeKey, err)
+	}
+	if wf.ID == uuid.Nil {
+		return fmt.Errorf("record type %q has no workflow", eoDirectiveTypeKey)
+	}
+	return tx.Model(&models.WorkflowTransition{}).Where("workflow_id = ? AND code = ?", wf.ID, "reopen_plan").
+		Update("is_active", false).Error
 }
