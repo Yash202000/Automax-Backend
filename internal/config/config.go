@@ -7,30 +7,30 @@ import (
 )
 
 type Config struct {
-	Env                         string // env: APP_ENV ("development" | "staging" | "production"). Default: "production".
-	APIDocsEnabled              bool
-	Server                      ServerConfig
-	Database                    DatabaseConfig
-	Redis                       RedisConfig
-	MinIO                       MinIOConfig
-	JWT                         JWTConfig
-	LDAP                        LDAPConfig
-	ADBaseer                    ADBaseerConfig
-	Nafath                      NafathConfig
-	LoginRateLimit              LoginRateLimitConfig
-	FrontendURL                 string // env: FRONTEND_URL — base URL of the frontend app, used in notification links
-	SSOPrivateKey               string // env: SSO_RSA_PRIVATE_KEY (PEM, optional — auto-gen if empty)
-	SSOIssuerURL                string // env: SSO_ISSUER_URL (e.g. https://automax.example.com — embedded in iss claim)
-	SSOFrontendURL              string // env: SSO_FRONTEND_URL (e.g. https://automax.example.com — where /sso-complete lives)
-	NafathAPIBaseURL            string // env: NAFATH_API_BASE_URL (e.g. https://nafath.amanathail.gov.sa)
-	CountryCode                 string // env: COUNTRY_CODE (e.g. +966, +91)
-	Escalation                  EscalationConfig
-	ReadyToClose                ReadyToCloseConfig
-	SmsFeedback                 SmsFeedbackConfig
-	Documenta                   DocumentaConfig
-	KpiDocumenta                DocumentaConfig
+	Env              string // env: APP_ENV ("development" | "staging" | "production"). Default: "production".
+	APIDocsEnabled   bool
+	Server           ServerConfig
+	Database         DatabaseConfig
+	Redis            RedisConfig
+	MinIO            MinIOConfig
+	JWT              JWTConfig
+	LDAP             LDAPConfig
+	ADBaseer         ADBaseerConfig
+	Nafath           NafathConfig
+	LoginRateLimit   LoginRateLimitConfig
+	FrontendURL      string // env: FRONTEND_URL — base URL of the frontend app, used in notification links
+	SSOPrivateKey    string // env: SSO_RSA_PRIVATE_KEY (PEM, optional — auto-gen if empty)
+	SSOIssuerURL     string // env: SSO_ISSUER_URL (e.g. https://automax.example.com — embedded in iss claim)
+	SSOFrontendURL   string // env: SSO_FRONTEND_URL (e.g. https://automax.example.com — where /sso-complete lives)
+	NafathAPIBaseURL string // env: NAFATH_API_BASE_URL (e.g. https://nafath.amanathail.gov.sa)
+	CountryCode      string // env: COUNTRY_CODE (e.g. +966, +91)
+	Escalation       EscalationConfig
+	ReadyToClose     ReadyToCloseConfig
+	SmsFeedback      SmsFeedbackConfig
+	Documenta        DocumentaConfig
+	KpiDocumenta     DocumentaConfig
 	// EODocumenta is the third, separate Documenta client: EO record folders.
-	EODocumenta DocumentaConfig
+	EODocumenta                 DocumentaConfig
 	AIQuality                   AIQualityConfig
 	Nasaq                       NasaqConfig
 	AutoAssign                  AutoAssignConfig
@@ -322,6 +322,11 @@ type DatabaseConfig struct {
 	Password string
 	DBName   string
 	SSLMode  string
+
+	MaxOpenConns       int // env: DB_MAX_OPEN_CONNS
+	MaxIdleConns       int // env: DB_MAX_IDLE_CONNS (max idle connections retained in the pool)
+	ConnMaxLifetimeMin int // env: DB_CONN_MAX_LIFETIME_MIN
+	ConnMaxIdleTimeMin int // env: DB_CONN_MAX_IDLE_TIME_MIN
 }
 
 type RedisConfig struct {
@@ -443,7 +448,7 @@ type LoginRateLimitConfig struct {
 func Load() *Config {
 	eoTimerSeconds, eoTimerUnparsed := eoTimerIntervalFromEnv()
 	return &Config{
-		Env: getEnv("APP_ENV", "production"),
+		Env:            getEnv("APP_ENV", "production"),
 		APIDocsEnabled: getEnvAsBool("API_DOCS_ENABLED", getEnv("APP_ENV", "production") != "production"),
 		Server: ServerConfig{
 			Port:         getEnv("SERVER_PORT", "8080"),
@@ -458,6 +463,11 @@ func Load() *Config {
 			Password: getEnv("DB_PASSWORD", "automax123"),
 			DBName:   getEnv("DB_NAME", "automax"),
 			SSLMode:  getEnv("DB_SSLMODE", "disable"),
+
+			MaxOpenConns:       getEnvAsInt("DB_MAX_OPEN_CONNS", 25),
+			MaxIdleConns:       getEnvAsInt("DB_MAX_IDLE_CONNS", 5),
+			ConnMaxLifetimeMin: getEnvAsInt("DB_CONN_MAX_LIFETIME_MIN", 30),
+			ConnMaxIdleTimeMin: getEnvAsInt("DB_CONN_MAX_IDLE_TIME_MIN", 5),
 		},
 		Redis: RedisConfig{
 			Host:     getEnv("REDIS_HOST", "localhost"),
