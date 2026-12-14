@@ -119,8 +119,10 @@ info:
       field, old and new value, actor and time.
     - The plan's `approve` records `approved_by` (the user) and `approval_date` automatically, and takes
       an optional `approving_body` (org unit) for an approving entity. Approving the active plan moves the
-      decision `send_to_approve_plan` → `plan_approved` (`approve_plan`) → `active` (`start_execution`),
-      two history rows. An assignment's `activate` is refused until the decision's plan is approved.
+      decision `send_to_approve_plan` → `plan_approved` (`approve_plan`), and it stays there. It moves
+      `plan_approved` → `active` (`start_execution`, a separate history row) once a task of that plan has
+      an `owner` (Assigned To), the decision's `assigned_user_id` (Delegated To) is set, or one of its
+      assignments is `active`. Saving the task or decision is enough; no step needs to be run. An assignment's `activate` is refused until the decision's plan is approved.
     - The plan's `reject` needs a `comment` of at least 20 characters (`400`, `comment` error); the
       comment is saved on the plan as `rejection_reason`. The decision then moves `send_to_approve_plan`
       → `plan_rejected` (`reject_plan`) and stays there. A rejected plan stays editable (its tasks too,

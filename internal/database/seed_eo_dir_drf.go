@@ -52,6 +52,7 @@ const (
 	eoDirDrfTaskRefAutoStep    = "dir_drf_task_reference_auto"
 	eoDirDrfTaskLockAllStep    = "dir_drf_task_locked_on_submit"
 	eoDirDrfPlanResubmitStep   = "dir_drf_plan_resubmit"
+	eoDirDrfPlanApprovedStep   = "dir_drf_plan_approved_holds"
 	eoPreviousLinkKey          = "eo_directive_previous"
 )
 
@@ -103,6 +104,7 @@ var eoDirDrfSteps = []eoDirDrfStep{
 	{eoDirDrfTaskRefAutoStep, eoDDTaskReferenceAuto, "a task's Reference is numbered automatically as assignment.task, for example 2.3"},
 	{eoDirDrfTaskLockAllStep, eoDDTaskLockedOnSubmit, "once its plan is submitted a task's fields are read-only; Actual %, evidence and an empty Assigned To stay open"},
 	{eoDirDrfPlanResubmitStep, eoDDPlanResubmit, "a rejected plan can be edited and resubmitted; the decision stays in Plan Rejected until then and moves back to Send to Approve the Plan"},
+	{eoDirDrfPlanApprovedStep, eoDDPlanApprovedHolds, "an approved plan leaves the decision in Plan Approved; it becomes Active once a task of the plan is assigned, the work is delegated or an assignment starts"},
 }
 
 var eoDDRetiredDraftingTypes = []string{eoDraftStudyTypeKey, eoDecisionTypeKey, eoObjectionTypeKey}
@@ -2905,4 +2907,18 @@ func eoDDPlanResubmit(tx *gorm.DB) error {
 		return fmt.Errorf("task_plan config of %q has no rejected_states", eoTaskTypeKey)
 	}
 	return eoDDReplaceCapabilityConfig(tx, eoTaskTypeKey, "task_plan", taskPlan)
+}
+
+const eoDDDirectiveRollupPlanStart = `{"obstacle_type_key":"` + eoObstacleTypeKey + `","obstacle_via":["` + eoAssignmentTypeKey + `"],` +
+	`"obstacle_transition":"report_obstacle","resume_transition":"resume",` +
+	`"work_type_key":"` + eoAssignmentTypeKey + `","start_transitions":["start_execution","activate"],"start_states":["active"],` +
+	`"reopen_transition":"reject_closure","reopen_states":["completed"],"child_reopen_transition":"reject",` +
+	`"plan_type_key":"` + eoExecutionPlanTypeKey + `",` +
+	`"plan_transitions":{"submitted":["submit_plan","resubmit_plan"],"approved":["approve_plan"],"rejected":["reject_plan"]},` +
+	`"plan_start_states":["approved"],"plan_start_transitions":["start_execution"],` +
+	`"plan_start_task_type_key":"` + eoTaskTypeKey + `","plan_start_task_plan_key":"parent_plan",` +
+	`"plan_start_owner_key":"owner","plan_start_delegate_key":"assigned_user_id"}`
+
+func eoDDPlanApprovedHolds(tx *gorm.DB) error {
+	return eoDDReplaceCapabilityConfig(tx, eoDirectiveTypeKey, "status_rollup", eoDDDirectiveRollupPlanStart)
 }

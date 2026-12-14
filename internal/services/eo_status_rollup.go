@@ -103,6 +103,12 @@ type eoStatusRollupConfig struct {
 	ChildReopenTransition string              `json:"child_reopen_transition"`
 	PlanTypeKey           string              `json:"plan_type_key"`
 	PlanTransitions       map[string][]string `json:"plan_transitions"`
+	PlanStartStates       []string            `json:"plan_start_states"`
+	PlanStartTransitions  []string            `json:"plan_start_transitions"`
+	PlanStartTaskTypeKey  string              `json:"plan_start_task_type_key"`
+	PlanStartTaskPlanKey  string              `json:"plan_start_task_plan_key"`
+	PlanStartOwnerKey     string              `json:"plan_start_owner_key"`
+	PlanStartDelegateKey  string              `json:"plan_start_delegate_key"`
 }
 
 func eoParseStatusRollup(cfg datatypes.JSON) (eoStatusRollupConfig, error) {
@@ -132,6 +138,14 @@ func eoParseStatusRollup(cfg datatypes.JSON) (eoStatusRollupConfig, error) {
 	}
 	if len(out.PlanTransitions) > 0 && out.PlanTypeKey == "" {
 		return out, fmt.Errorf("status_rollup: plan_transitions need plan_type_key")
+	}
+	if len(out.PlanStartTransitions) > 0 {
+		if out.PlanTypeKey == "" || len(out.PlanStartStates) == 0 {
+			return out, fmt.Errorf("status_rollup: plan_start_transitions need plan_type_key and plan_start_states")
+		}
+		if out.PlanStartDelegateKey == "" && (out.PlanStartOwnerKey == "" || out.PlanStartTaskTypeKey == "" || out.WorkTypeKey == "") {
+			return out, fmt.Errorf("status_rollup: plan_start_transitions need plan_start_delegate_key, or plan_start_owner_key with plan_start_task_type_key and work_type_key")
+		}
 	}
 	return out, nil
 }
@@ -261,6 +275,9 @@ func (c *eoStatusRollupCapability) Offers(rec *models.EORecord, t *models.Workfl
 		if eoHas(codes, t.Code) {
 			return false, nil
 		}
+	}
+	if eoHas(conf.PlanStartTransitions, t.Code) {
+		return false, nil
 	}
 	if conf.ObstacleTypeKey == "" {
 		return true, nil
@@ -628,6 +645,17 @@ func (s *eoTransitionService) rollupMoves(ctx context.Context, read EOCapability
 			for _, tc := range conf.PlanTransitions[code] {
 				moves = append(moves, eoRollupMove{tc, fmt.Sprintf("plan %s was %s", plan.Reference, code)})
 			}
+			if len(conf.PlanStartTransitions) > 0 && eoHas(conf.PlanStartStates, code) {
+				reason, err := eoPlanStarted(ctx, read, conf, rec, plan)
+				if err != nil {
+					return nil, fmt.Errorf("status_rollup: %w", err)
+				}
+				if reason != "" {
+					for _, tc := range conf.PlanStartTransitions {
+						moves = append(moves, eoRollupMove{tc, reason})
+					}
+				}
+			}
 		}
 	}
 	if conf.WorkTypeKey != "" {
@@ -728,4 +756,46 @@ func (s *eoTransitionService) runSystem(ctx context.Context, rec *models.EORecor
 		return nil, fmt.Errorf("no %q transition out of the current state", code)
 	}
 	return s.Execute(eoWithSystemRun(ctx), rec, tr.ID, actor, models.EOTransitionInput{Comment: comment})
+}
+
+func eoPlanStarted(ctx context.Context, read EOCapabilityReader, conf eoStatusRollupConfig, rec, plan *models.EORecord) (string, error) {
+	if conf.PlanStartDelegateKey != "" && !eoIsEmpty(eoFlattenStored(rec)[conf.PlanStartDelegateKey]) {
+		return "the work was delegated", nil
+	}
+	if conf.PlanStartOwnerKey == "" || conf.PlanStartTaskTypeKey == "" || conf.WorkTypeKey == "" {
+		return "", nil
+	}
+	assigned := func(tasks []models.EORecord, direct bool) bool {
+		for i := range tasks {
+			values := eoFlattenStored(&tasks[i])
+			if !direct && conf.PlanStartTaskPlanKey != "" && eoIDString(values[conf.PlanStartTaskPlanKey]) != plan.ID.String() {
+				continue
+			}
+			if !eoIsEmpty(values[conf.PlanStartOwnerKey]) {
+				return true
+			}
+		}
+		return false
+	}
+	direct, err := read.Children(ctx, plan.ID, conf.PlanStartTaskTypeKey)
+	if err != nil {
+		return "", fmt.Errorf("read tasks of %s: %w", plan.Reference, err)
+	}
+	if assigned(direct, true) {
+		return "a task of the plan was assigned", nil
+	}
+	work, err := read.Children(ctx, rec.ID, conf.WorkTypeKey)
+	if err != nil {
+		return "", fmt.Errorf("read assignments: %w", err)
+	}
+	for i := range work {
+		tasks, err := read.Children(ctx, work[i].ID, conf.PlanStartTaskTypeKey)
+		if err != nil {
+			return "", fmt.Errorf("read tasks of %s: %w", work[i].Reference, err)
+		}
+		if assigned(tasks, false) {
+			return "a task of the plan was assigned", nil
+		}
+	}
+	return "", nil
 }
