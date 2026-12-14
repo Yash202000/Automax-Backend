@@ -51,6 +51,7 @@ const (
 	eoDirDrfResponsibleStep    = "dir_drf_task_responsible_editable"
 	eoDirDrfTaskRefAutoStep    = "dir_drf_task_reference_auto"
 	eoDirDrfTaskLockAllStep    = "dir_drf_task_locked_on_submit"
+	eoDirDrfPlanResubmitStep   = "dir_drf_plan_resubmit"
 	eoPreviousLinkKey          = "eo_directive_previous"
 )
 
@@ -101,6 +102,7 @@ var eoDirDrfSteps = []eoDirDrfStep{
 	{eoDirDrfResponsibleStep, eoDDTaskResponsibleEditable, "a task's Responsible Party defaults to the assignment's body and can be changed"},
 	{eoDirDrfTaskRefAutoStep, eoDDTaskReferenceAuto, "a task's Reference is numbered automatically as assignment.task, for example 2.3"},
 	{eoDirDrfTaskLockAllStep, eoDDTaskLockedOnSubmit, "once its plan is submitted a task's fields are read-only; Actual %, evidence and an empty Assigned To stay open"},
+	{eoDirDrfPlanResubmitStep, eoDDPlanResubmit, "a rejected plan can be edited and resubmitted; the decision stays in Plan Rejected until then and moves back to Send to Approve the Plan"},
 }
 
 var eoDDRetiredDraftingTypes = []string{eoDraftStudyTypeKey, eoDecisionTypeKey, eoObjectionTypeKey}
@@ -2836,4 +2838,71 @@ const eoDDTaskPlanLockAll = `{"task_type_key":"` + eoTaskTypeKey + `","assignmen
 
 func eoDDTaskLockedOnSubmit(tx *gorm.DB) error {
 	return eoDDReplaceCapabilityConfig(tx, eoTaskTypeKey, "task_plan", eoDDTaskPlanLockAll)
+}
+
+const eoDDPlanTasksResubmit = `{"task_type_key":"` + eoTaskTypeKey + `","assignment_type_key":"` + eoAssignmentTypeKey + `",` +
+	`"plan_key":"parent_plan","submit_transitions":["submit","resubmit"],"milestones_key":"milestones",` +
+	`"reject_transitions":["reject"],"reason_key":"rejection_reason","min_reason":20}`
+
+func eoDDPlanResubmit(tx *gorm.DB) error {
+	var wf models.Workflow
+	if err := tx.Where("code = ?", eoWorkflowCode(eoExecutionPlanTypeKey)).Limit(1).Find(&wf).Error; err != nil {
+		return fmt.Errorf("read workflow of %q: %w", eoExecutionPlanTypeKey, err)
+	}
+	if wf.ID == uuid.Nil {
+		return fmt.Errorf("record type %q has no workflow", eoExecutionPlanTypeKey)
+	}
+	ids := map[string]uuid.UUID{}
+	for _, code := range []string{"rejected", "submitted"} {
+		var st models.WorkflowState
+		if err := tx.Where("workflow_id = ? AND code = ?", wf.ID, code).Limit(1).Find(&st).Error; err != nil {
+			return fmt.Errorf("read state %q of %q: %w", code, eoExecutionPlanTypeKey, err)
+		}
+		if st.ID == uuid.Nil {
+			return fmt.Errorf("workflow of %q has no state %q", eoExecutionPlanTypeKey, code)
+		}
+		ids[code] = st.ID
+	}
+	if err := tx.Model(&models.WorkflowState{}).Where("id = ?", ids["rejected"]).
+		Update("state_type", eoStateNormal).Error; err != nil {
+		return fmt.Errorf("reopen state %q of %q: %w", "rejected", eoExecutionPlanTypeKey, err)
+	}
+	var submit models.WorkflowTransition
+	if err := tx.Preload("AllowedRoles").Where("workflow_id = ? AND code = ?", wf.ID, "submit").Limit(1).Find(&submit).Error; err != nil {
+		return fmt.Errorf("read transition %q of %q: %w", "submit", eoExecutionPlanTypeKey, err)
+	}
+	if submit.ID == uuid.Nil {
+		return fmt.Errorf("workflow of %q has no transition %q", eoExecutionPlanTypeKey, "submit")
+	}
+	spec := eoTransitionSpec{code: "resubmit", name: "Resubmit for approval", from: "rejected", to: "submitted",
+		why: "SRS 3 (status 05 to 03), FR-15: the rejected plan is revised and sent for approval again."}
+	if err := eoSeedPilotTransition(tx, wf.ID, spec, ids["rejected"], ids["submitted"], submit.SortOrder+4, submit.AllowedRoles); err != nil {
+		return err
+	}
+	rules := submit.EOActorRules
+	if len(rules) == 0 {
+		rules = datatypes.JSON(`[]`)
+	}
+	if err := tx.Model(&models.WorkflowTransition{}).
+		Where("workflow_id = ? AND code = ? AND from_state_id = ?", wf.ID, spec.code, ids["rejected"]).
+		Updates(map[string]any{"name_ar": "إعادة التقديم للاعتماد", "require_assignee": submit.RequireAssignee,
+			"eo_actor_rules": rules}).Error; err != nil {
+		return fmt.Errorf("set up transition %q: %w", spec.code, err)
+	}
+
+	rollup := strings.Replace(eoDDDirectiveRollupManualClosure, `"rejected":["reject_plan","reopen_plan"]`, `"rejected":["reject_plan"]`, 1)
+	if rollup == eoDDDirectiveRollupManualClosure {
+		return fmt.Errorf("status_rollup config of %q has no plan rejection rule", eoDirectiveTypeKey)
+	}
+	if err := eoDDReplaceCapabilityConfig(tx, eoDirectiveTypeKey, "status_rollup", rollup); err != nil {
+		return err
+	}
+	if err := eoDDReplaceCapabilityConfig(tx, eoExecutionPlanTypeKey, "plan_tasks", eoDDPlanTasksResubmit); err != nil {
+		return err
+	}
+	taskPlan := strings.Replace(eoDDTaskPlanLockAll, `"rejected_states":["rejected"],`, "", 1)
+	if taskPlan == eoDDTaskPlanLockAll {
+		return fmt.Errorf("task_plan config of %q has no rejected_states", eoTaskTypeKey)
+	}
+	return eoDDReplaceCapabilityConfig(tx, eoTaskTypeKey, "task_plan", taskPlan)
 }

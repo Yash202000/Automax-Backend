@@ -77,7 +77,7 @@ info:
       `due_date` must not be later than the decision's (`400`, `due_date` error).
     - Tasks hang off an assignment, never the decision itself (`400`, `parent_record_id` error). When the
       decision needs a plan, a new task must name `parent_plan`: a plan of the same decision that is the
-      active, non-rejected version (`400`, `parent_plan` error). Tasks may be added only while the plan is
+      active version (`400`, `parent_plan` error). Tasks may be added only while the plan is
       a draft: once it is `submitted`, `approved` or `closed`, a new task naming it is refused (`400`,
       `parent_plan` error) and an edit to a task's `subject_ar`, `subject_en`, `due_date`, `start_date`,
       `task_text`, `responsible_party`, `owner`, `time_standard_days`, `planned_percent`, `sequence`,
@@ -123,10 +123,13 @@ info:
       two history rows. An assignment's `activate` is refused until the decision's plan is approved.
     - The plan's `reject` needs a `comment` of at least 20 characters (`400`, `comment` error); the
       comment is saved on the plan as `rejection_reason`. The decision then moves `send_to_approve_plan`
-      → `plan_rejected` (`reject_plan`) → `send_to_plan_adding` (`reopen_plan`), two history rows. A
-      rejected plan is read-only: any update is refused (`400`, `record` error). Its `version`, its
-      `closed_at` (the rejection date) and `rejection_reason` stay on it; list the decision's
-      `eo_execution_plan` children for the version history.
+      → `plan_rejected` (`reject_plan`) and stays there. A rejected plan stays editable (its tasks too,
+      and tasks may be added to it) and is sent back with the plan's `resubmit` step (`rejected` →
+      `submitted`, needs at least one task like `submit`); the decision then moves `plan_rejected` →
+      `send_to_approve_plan` (`resubmit_plan`). Each step is a history row. `rejection_reason` keeps the
+      latest reason. `closed_at` is no longer set on rejection (`rejected` is not a terminal state);
+      plans rejected before this change keep theirs. List the decision's `eo_execution_plan` children
+      for the version history.
     - The decision's plan-driven steps (`submit_plan`, `resubmit_plan`, `approve_plan`, `reject_plan`,
       `reopen_plan`, `start_execution`) run automatically from the plan and are never listed by
       `GET /eo-records/{id}/transitions`.
