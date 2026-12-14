@@ -83,6 +83,8 @@ info:
       `task_text`, `responsible_party`, `owner`, `time_standard_days`, `planned_percent`, `sequence`,
       `parent_plan` or `milestone` is refused (`400`, error on that field).
       An empty `owner` may still be filled in after that. Actual %, steps and other fields stay editable.
+      The same lock applies to a task without `parent_plan`: one filed directly under the plan follows that
+      plan's state, and one under an assignment follows the decision's latest plan.
       Task, Obstacle, Plan and Assignment take priority, classification and owning body from the decision.
     - Plan tasks (SRS 5.3): on a task under an assignment of a decision with `plan_required` = `plan`,
       `time_standard_days` and `planned_percent` are required on create and cannot be cleared. `task_reference`
