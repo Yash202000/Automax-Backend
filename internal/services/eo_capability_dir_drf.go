@@ -463,6 +463,16 @@ func (c *eoTaskPlanCapability) Validate(ctx context.Context, read EOCapabilityRe
 	if parent.RecordTypeID == types[conf.PlanTypeKey].ID {
 		if isNew {
 			errs["parent_record_id"] = i18n.Tf(ctx, "eo_task_under_plan", parent.Reference)
+			return errs, nil
+		}
+		if len(conf.LockedStates) > 0 && !eoIsSystemRun(ctx) && eoIDString(values[conf.PlanKey]) == "" {
+			code, err := read.StateCode(ctx, parent.StateID)
+			if err != nil {
+				return nil, fmt.Errorf("%s: read plan state: %w", EOTaskPlanKey, err)
+			}
+			if eoHas(conf.LockedStates, code) {
+				errs = eoMergeFieldErrors(errs, c.lockErrors(ctx, conf, parent, values, before))
+			}
 		}
 		return errs, nil
 	}
@@ -553,6 +563,17 @@ func (c *eoTaskPlanCapability) planErrors(ctx context.Context, read EOCapability
 		}
 	}
 	if planRef == "" {
+		if checkLocks && !isNew {
+			active, code, err := eoActivePlanState(ctx, read, conf.PlanTypeKey, decision.ID)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", EOTaskPlanKey, err)
+			}
+			if active != nil && eoHas(conf.LockedStates, code) {
+				if errs := c.lockErrors(ctx, conf, active, values, before); len(errs) > 0 {
+					return errs, nil
+				}
+			}
+		}
 		if isNew && conf.PlanRequiredKey != "" &&
 			eoPlanNeeded(conf.PlanRequiredValues, eoFlattenStored(decision)[conf.PlanRequiredKey]) {
 			return map[string]string{conf.PlanKey: i18n.Tf(ctx, "eo_task_choose_plan", decision.Reference)}, nil

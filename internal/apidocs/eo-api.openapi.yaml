@@ -77,12 +77,14 @@ info:
       `due_date` must not be later than the decision's (`400`, `due_date` error).
     - Tasks hang off an assignment, never the decision itself (`400`, `parent_record_id` error). When the
       decision needs a plan, a new task must name `parent_plan`: a plan of the same decision that is the
-      active, non-rejected version (`400`, `parent_plan` error). Tasks may be added only while the plan is
+      active version (`400`, `parent_plan` error). Tasks may be added only while the plan is
       a draft: once it is `submitted`, `approved` or `closed`, a new task naming it is refused (`400`,
       `parent_plan` error) and an edit to a task's `subject_ar`, `subject_en`, `due_date`, `start_date`,
       `task_text`, `responsible_party`, `owner`, `time_standard_days`, `planned_percent`, `sequence`,
       `parent_plan` or `milestone` is refused (`400`, error on that field).
       An empty `owner` may still be filled in after that. Actual %, steps and other fields stay editable.
+      The same lock applies to a task without `parent_plan`: one filed directly under the plan follows that
+      plan's state, and one under an assignment follows the decision's latest plan.
       Task, Obstacle, Plan and Assignment take priority, classification and owning body from the decision.
     - Plan tasks (SRS 5.3): on a task under an assignment of a decision with `plan_required` = `plan`,
       `time_standard_days` and `planned_percent` are required on create and cannot be cleared. `task_reference`
@@ -117,17 +119,23 @@ info:
       field, old and new value, actor and time.
     - The plan's `approve` records `approved_by` (the user) and `approval_date` automatically, and takes
       an optional `approving_body` (org unit) for an approving entity. Approving the active plan moves the
-      decision `send_to_approve_plan` → `plan_approved` (`approve_plan`) → `active` (`start_execution`),
-      two history rows. An assignment's `activate` is refused until the decision's plan is approved.
+      decision `send_to_approve_plan` → `plan_approved` (`approve_plan`), and it stays there. It moves
+      `plan_approved` → `active` (`start_execution`, a separate history row) once a task of that plan has
+      an `owner` (Assigned To), the decision's `assigned_user_id` (Delegated To) is set, or one of its
+      assignments is `active`. Saving the task or decision is enough; no step needs to be run. An assignment's `activate` is refused until the decision's plan is approved.
     - The plan's `reject` needs a `comment` of at least 20 characters (`400`, `comment` error); the
       comment is saved on the plan as `rejection_reason`. The decision then moves `send_to_approve_plan`
-      → `plan_rejected` (`reject_plan`) → `send_to_plan_adding` (`reopen_plan`), two history rows. A
-      rejected plan is read-only: any update is refused (`400`, `record` error). Its `version`, its
-      `closed_at` (the rejection date) and `rejection_reason` stay on it; list the decision's
-      `eo_execution_plan` children for the version history.
+      → `plan_rejected` (`reject_plan`) and stays there. A rejected plan stays editable (its tasks too,
+      and tasks may be added to it) and is sent back with the plan's `resubmit` step (`rejected` →
+      `submitted`, needs at least one task like `submit`); the decision then moves `plan_rejected` →
+      `send_to_approve_plan` (`resubmit_plan`). Each step is a history row. `rejection_reason` keeps the
+      latest reason. `closed_at` is no longer set on rejection (`rejected` is not a terminal state);
+      plans rejected before this change keep theirs. List the decision's `eo_execution_plan` children
+      for the version history.
     - The decision's plan-driven steps (`submit_plan`, `resubmit_plan`, `approve_plan`, `reject_plan`,
-      `reopen_plan`, `start_execution`) run automatically from the plan and are never listed by
-      `GET /eo-records/{id}/transitions`.
+      `start_execution`) run automatically from the plan and are never listed by
+      `GET /eo-records/{id}/transitions`. `reopen_plan` (`plan_rejected` → `send_to_plan_adding`) is
+      switched off: a decision enters `send_to_plan_adding` only when the Executive Office asks for a plan.
     - `org_unit_manager` defaults to the head (manager) of `owning_body_id` and may be changed to another
       user of that unit or one of its sub-units (`400`, `org_unit_manager` error otherwise). Changing
       `owning_body_id` without sending a new `org_unit_manager` resets it to the new unit's head.
@@ -1263,6 +1271,12 @@ components:
         blocked: { type: boolean, description: True when open child records block this step. }
         blocking_references: { type: array, items: { type: string }, description: References of the blocking records the user can see. }
         blocking_hidden_count: { type: integer, description: Blocking records the user cannot see. }
+        comment_min_length:
+          type: integer
+          description: Fewest characters the comment must have (counted after trimming), e.g. 20 for a plan's `reject`. Absent when there is no minimum.
+        comment_field_key:
+          type: string
+          description: Field the comment is saved into, e.g. `rejection_reason`; use its label for the comment box. Absent for a plain comment.
     WorkflowState:
       type: object
       properties:
