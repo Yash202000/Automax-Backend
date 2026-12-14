@@ -262,6 +262,7 @@ func (s *eoTransitionService) AvailableTransitions(ctx context.Context, rec *mod
 			out0.FieldChanges = eoWithoutFieldChanges(tr.FieldChanges, eoLateOnlyFieldKeys(caps, rec, tr.Code))
 			out0.Blocked = len(blocked) > 0
 			out0.BlockedBy = blocked
+			out0.CommentMinLength, out0.CommentFieldKey = eoCommentRule(caps, tr.Code)
 			out = append(out, out0)
 		case errors.Is(err, ErrEOTransitionNotPermitted):
 			// Not for this actor; not an error.

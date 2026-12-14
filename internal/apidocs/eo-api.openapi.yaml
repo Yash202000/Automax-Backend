@@ -1271,6 +1271,12 @@ components:
         blocked: { type: boolean, description: True when open child records block this step. }
         blocking_references: { type: array, items: { type: string }, description: References of the blocking records the user can see. }
         blocking_hidden_count: { type: integer, description: Blocking records the user cannot see. }
+        comment_min_length:
+          type: integer
+          description: Fewest characters the comment must have (counted after trimming), e.g. 20 for a plan's `reject`. Absent when there is no minimum.
+        comment_field_key:
+          type: string
+          description: Field the comment is saved into, e.g. `rejection_reason`; use its label for the comment box. Absent for a plain comment.
     WorkflowState:
       type: object
       properties:

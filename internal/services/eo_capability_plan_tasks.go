@@ -203,3 +203,15 @@ func eoPlanTaskCount(ctx context.Context, read EOCapabilityReader, conf eoPlanTa
 	}
 	return n, nil
 }
+
+func eoCommentRule(caps []EOEnabledCapability, transitionCode string) (int, string) {
+	cfg, ok := eoCapabilityConfig(caps, EOPlanTasksKey)
+	if !ok {
+		return 0, ""
+	}
+	conf, err := eoParsePlanTasks(cfg)
+	if err != nil || !eoHas(conf.RejectTransitions, transitionCode) {
+		return 0, ""
+	}
+	return conf.MinReason, conf.ReasonKey
+}
