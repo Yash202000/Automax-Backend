@@ -546,10 +546,14 @@ func (h *KpiDashboardHandler) GetDashboard(c *fiber.Ctx) error {
 		Limit(10).
 		Scan(&data.BenchmarkSummaries)
 
+	// Segments carry only an Actual (KPI Segmentation CR): avg_achievement is
+	// the segment's average Actual and avg_pct its share of its dimension's
+	// segmented Actual.
 	periodicQuery(&models.KpiSegmentation{}).
 		Select("dimension_name, segment_name, " +
-			"AVG(achievement) as avg_achievement, " +
-			"CASE WHEN AVG(target) > 0 THEN (AVG(achievement) / AVG(target)) * 100 ELSE 0 END as avg_pct").
+			"AVG(actual) as avg_achievement, " +
+			"CASE WHEN SUM(SUM(actual)) OVER (PARTITION BY dimension_name) > 0 " +
+			"THEN SUM(actual) * 100 / SUM(SUM(actual)) OVER (PARTITION BY dimension_name) ELSE 0 END as avg_pct").
 		Group("dimension_name, segment_name").
 		Order("avg_pct DESC").
 		Limit(10).

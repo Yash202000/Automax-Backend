@@ -1,0 +1,214 @@
+package services
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/automax/backend/internal/models"
+	"github.com/google/uuid"
+)
+
+func available(v float64) SegmentationActual {
+	return SegmentationActual{Available: true, Actual: &v, RequiredPeriods: 1, ApprovedPeriods: 1}
+}
+
+func TestSegmentationPeriodCodes(t *testing.T) {
+	cases := []struct {
+		freq    string
+		quarter int
+		want    []string
+	}{
+		{"monthly", 1, []string{"jan", "feb", "mar"}},
+		{"Monthly", 4, []string{"oct", "nov", "dec"}},
+		{"quarterly", 3, []string{"q3"}},
+		{"Quarterly", 2, []string{"q2"}},
+		{"semi_annual", 1, nil},
+		{"Semiannual", 1, nil},
+		{"annually", 1, nil},
+		{"Ad Hoc", 1, nil},
+		{"", 1, nil},
+		{"monthly", 0, nil},
+		{"monthly", 5, nil},
+	}
+	for _, tc := range cases {
+		if got := SegmentationPeriodCodes(tc.freq, tc.quarter); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("SegmentationPeriodCodes(%q, %d) = %v, want %v", tc.freq, tc.quarter, got, tc.want)
+		}
+	}
+}
+
+func TestCheckSegmentAllocation(t *testing.T) {
+	// Within the Actual, equal to it, or below it: allowed.
+	for _, total := range []float64{0, 50, 110} {
+		if err := CheckSegmentAllocation(available(110), 0, total); err != nil {
+			t.Errorf("total %v of 110: unexpected error %v", total, err)
+		}
+	}
+
+	// Float error must not reject an exact split.
+	if err := CheckSegmentAllocation(available(100), 0, 33.33+33.33+33.34); err != nil {
+		t.Errorf("33.33+33.33+33.34 of 100: unexpected error %v", err)
+	}
+
+	// Percentage metric split as the client asked: 40 + 25 + 15 of 80.
+	if err := CheckSegmentAllocation(available(80), 0, 40+25+15); err != nil {
+		t.Errorf("80%% split: unexpected error %v", err)
+	}
+
+	// Over the Actual: rejected with the over amount.
+	err := CheckSegmentAllocation(available(110), 100, 120)
+	var exceeded *ErrSegmentAllocationExceeded
+	if !errors.As(err, &exceeded) {
+		t.Fatalf("total 120 of 110: want ErrSegmentAllocationExceeded, got %v", err)
+	}
+	if exceeded.Over != 10 || exceeded.Actual != 110 || exceeded.Allocated != 120 {
+		t.Errorf("exceeded = %+v", exceeded)
+	}
+
+	// The Actual dropped to 104 while the segments total 124: lowering the
+	// total (even if still over) and deleting are allowed, raising is not.
+	if err := CheckSegmentAllocation(available(104), 124, 114); err != nil {
+		t.Errorf("reducing an over-allocated split: unexpected error %v", err)
+	}
+	if err := CheckSegmentAllocation(available(104), 124, 124); err != nil {
+		t.Errorf("renaming in an over-allocated split: unexpected error %v", err)
+	}
+	if err := CheckSegmentAllocation(available(104), 124, 125); !errors.As(err, &exceeded) {
+		t.Errorf("raising an over-allocated split: want ErrSegmentAllocationExceeded, got %v", err)
+	}
+
+	// No Actual: only changes that do not raise the total.
+	none := SegmentationActual{Reason: SegmentActualIncompleteQuarter, RequiredPeriods: 3, ApprovedPeriods: 2}
+	var unavailable *ErrSegmentActualUnavailable
+	if err := CheckSegmentAllocation(none, 0, 10); !errors.As(err, &unavailable) {
+		t.Errorf("adding without an Actual: want ErrSegmentActualUnavailable, got %v", err)
+	}
+	if err := CheckSegmentAllocation(none, 10, 0); err != nil {
+		t.Errorf("deleting without an Actual: unexpected error %v", err)
+	}
+}
+
+func TestAllocationStatus(t *testing.T) {
+	cases := []struct {
+		actual    SegmentationActual
+		allocated float64
+		status    string
+		remaining *float64
+	}{
+		{available(110), 85, SegmentStatusRemaining, ptr(25)},
+		{available(110), 110, SegmentStatusFull, ptr(0)},
+		{available(100), 33.33 + 33.33 + 33.34, SegmentStatusFull, ptr(0)},
+		{available(104), 124, SegmentStatusOver, ptr(-20)},
+		{SegmentationActual{Reason: SegmentActualNoActual}, 10, SegmentStatusUnavailable, nil},
+	}
+	for _, tc := range cases {
+		got := AllocationStatus(tc.actual, tc.allocated)
+		if got.Status != tc.status {
+			t.Errorf("AllocationStatus(%v, %v).Status = %q, want %q", tc.actual.Actual, tc.allocated, got.Status, tc.status)
+		}
+		if (got.Remaining == nil) != (tc.remaining == nil) || (got.Remaining != nil && *got.Remaining != *tc.remaining) {
+			t.Errorf("AllocationStatus(%v, %v).Remaining = %v, want %v", tc.actual.Actual, tc.allocated, got.Remaining, tc.remaining)
+		}
+	}
+}
+
+func TestSegmentShare(t *testing.T) {
+	if got := SegmentShare(available(110), 50); got == nil || *got != 45.454545 {
+		t.Errorf("share of 50 in 110 = %v, want 45.454545", got)
+	}
+	if got := SegmentShare(available(0), 0); got != nil {
+		t.Errorf("share with a zero Actual = %v, want nil", *got)
+	}
+	if got := SegmentShare(SegmentationActual{}, 5); got != nil {
+		t.Errorf("share without an Actual = %v, want nil", *got)
+	}
+}
+
+func TestEvaluateSegmentationActual(t *testing.T) {
+	monthly := SegmentationActual{Frequency: "monthly", RequiredPeriods: 3}
+
+	full := monthly
+	full.ApprovedPeriods = 3
+	got := evaluateSegmentationActual(full, MetricPeriodRollup{HasData: true, Actual: ptr(124)})
+	if !got.Available || got.Actual == nil || *got.Actual != 124 {
+		t.Errorf("3 of 3 months: got %+v", got)
+	}
+
+	partial := monthly
+	partial.ApprovedPeriods = 2
+	got = evaluateSegmentationActual(partial, MetricPeriodRollup{HasData: true, Actual: ptr(80)})
+	// PARTIAL-QUARTER: with AllowPartialQuarter 2 of 3 months give a partial
+	// Actual; without it the quarter is unavailable (original rule).
+	if AllowPartialQuarter {
+		if !got.Available || !got.Partial || got.Actual == nil || *got.Actual != 80 {
+			t.Errorf("2 of 3 months (partial allowed): got %+v", got)
+		}
+	} else if got.Available || got.Reason != SegmentActualIncompleteQuarter {
+		t.Errorf("2 of 3 months: got %+v", got)
+	}
+	// PARTIAL-QUARTER: a complete quarter is never marked partial.
+	if got := evaluateSegmentationActual(full, MetricPeriodRollup{HasData: true, Actual: ptr(124)}); got.Partial {
+		t.Errorf("3 of 3 months marked partial: %+v", got)
+	}
+
+	got = evaluateSegmentationActual(monthly, MetricPeriodRollup{})
+	if got.Available || got.Reason != SegmentActualNoActual {
+		t.Errorf("no entries: got %+v", got)
+	}
+
+	got = evaluateSegmentationActual(full, MetricPeriodRollup{HasData: true, Actual: ptr(-5)})
+	if got.Available || got.Reason != SegmentActualNegative {
+		t.Errorf("negative Actual: got %+v", got)
+	}
+}
+
+// A monthly Percentage - Ratio metric's quarter Actual is the ratio of the
+// summed numerators and denominators, not a sum of monthly percentages.
+func TestQuarterActualOfMonthlyRatioMetric(t *testing.T) {
+	metric := &models.KpiMetric{CalculationType: "Percentage - Ratio"}
+	entries := []models.KpiEntry{
+		{PeriodCode: "jan", NumeratorValue: ptr(8), DenominatorValue: ptr(10)},
+		{PeriodCode: "feb", NumeratorValue: ptr(6), DenominatorValue: ptr(10)},
+		{PeriodCode: "mar", NumeratorValue: ptr(10), DenominatorValue: ptr(10)},
+	}
+	rollup := AggregateEntries(metric, entries)
+	if rollup.Actual == nil || *rollup.Actual != 80 {
+		t.Fatalf("quarter ratio = %v, want 80", rollup.Actual)
+	}
+
+	sum := &models.KpiMetric{CalculationType: "Direct Value", AggregationMethod: "Sum"}
+	rollup = AggregateEntries(sum, []models.KpiEntry{{ActualValue: 40}, {ActualValue: 50}, {ActualValue: 34}})
+	if rollup.Actual == nil || *rollup.Actual != 124 {
+		t.Fatalf("quarter sum = %v, want 124", rollup.Actual)
+	}
+}
+
+func TestValidateSegmentDrafts(t *testing.T) {
+	id := uuid.New()
+	existing := []models.KpiSegmentation{{ID: id, Version: 2, SegmentName: "IT"}}
+	other := uuid.New()
+
+	cases := []struct {
+		name   string
+		drafts []SegmentDraft
+		want   error
+	}{
+		{"ok", []SegmentDraft{{ID: &id, Version: 2, SegmentName: "IT", Actual: 5}, {SegmentName: "HR", Actual: 3}}, nil},
+		{"missing version is a conflict", []SegmentDraft{{ID: &id, SegmentName: "IT", Actual: 5}}, ErrSegmentVersionConflict},
+		{"same name, other zone", []SegmentDraft{{SegmentName: "IT", Zone: "East"}, {SegmentName: "it", Zone: "West"}}, nil},
+		{"stale version", []SegmentDraft{{ID: &id, Version: 1, SegmentName: "IT"}}, ErrSegmentVersionConflict},
+		{"unknown id", []SegmentDraft{{ID: &other, Version: 1, SegmentName: "IT"}}, ErrSegmentNotFound},
+		{"id twice", []SegmentDraft{{ID: &id, Version: 2, SegmentName: "IT"}, {ID: &id, Version: 2, SegmentName: "HR"}}, ErrSegmentNotFound},
+		{"duplicate name", []SegmentDraft{{SegmentName: "IT"}, {SegmentName: " it "}}, ErrSegmentDuplicate},
+		{"negative", []SegmentDraft{{SegmentName: "IT", Actual: -1}}, ErrSegmentInvalid},
+		{"no name", []SegmentDraft{{SegmentName: "  ", Actual: 1}}, ErrSegmentInvalid},
+	}
+	for _, tc := range cases {
+		if err := validateSegmentDrafts(existing, tc.drafts); !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+func ptr(v float64) *float64 { return &v }
