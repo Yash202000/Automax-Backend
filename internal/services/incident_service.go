@@ -925,6 +925,9 @@ func (s *incidentService) CreateIncident(ctx context.Context, req *models.Incide
 		Notes:                     req.Notes,
 		Street:                    req.Street,
 		AdditionalLocationDetails: req.AdditionalLocationDetails,
+		ReportRegion:              req.ReportRegion,
+		ReportCity:                req.ReportCity,
+		ReportAddress:             req.ReportAddress,
 	}
 
 	// EPM940 and Nazaha keep the reporter on the linked contact only.
@@ -1991,6 +1994,7 @@ func (s *incidentService) UpdateIncident(ctx context.Context, id uuid.UUID, req 
 		}
 	}
 
+	locationChanged := false
 	if req.LocationID != nil {
 		oldName := ""
 		if incident.Location != nil {
@@ -2007,6 +2011,7 @@ func (s *incidentService) UpdateIncident(ctx context.Context, id uuid.UUID, req 
 					NewValue:   nil,
 				})
 				descriptions = append(descriptions, fmt.Sprintf("Location cleared (was %s)", oldName))
+				locationChanged = true
 			}
 			incident.LocationID = nil
 		} else {
@@ -2025,6 +2030,7 @@ func (s *incidentService) UpdateIncident(ctx context.Context, id uuid.UUID, req 
 						NewValue:   &newVal,
 					})
 					descriptions = append(descriptions, fmt.Sprintf("Location changed from %s", oldName))
+					locationChanged = true
 				}
 				incident.LocationID = &locID
 			}
@@ -2074,6 +2080,20 @@ func (s *incidentService) UpdateIncident(ctx context.Context, id uuid.UUID, req 
 
 	trackAddressField("address", "Address", req.Address, &incident.Address)
 	trackAddressField("city", "City", req.City, &incident.City)
+	// Nazaha: the city comes from the location, so a new branch without one clears it.
+	cityCleared := false
+	if s.cfg.IsNazaha() && locationChanged && req.City == "" && incident.City != "" {
+		oldVal := incident.City
+		changes = append(changes, models.IncidentFieldChange{
+			FieldName:  "city",
+			FieldLabel: "City",
+			OldValue:   &oldVal,
+			NewValue:   nil,
+		})
+		descriptions = append(descriptions, fmt.Sprintf("City cleared (was %s)", oldVal))
+		incident.City = ""
+		cityCleared = true
+	}
 	trackAddressField("state", "State", req.State, &incident.State)
 	trackAddressField("country", "Country", req.Country, &incident.Country)
 	trackAddressField("postal_code", "Postal Code", req.PostalCode, &incident.PostalCode)
@@ -2166,7 +2186,7 @@ func (s *incidentService) UpdateIncident(ctx context.Context, id uuid.UUID, req 
 	if req.Address != "" {
 		updates["address"] = incident.Address
 	}
-	if req.City != "" {
+	if req.City != "" || cityCleared {
 		updates["city"] = incident.City
 	}
 	if req.State != "" {

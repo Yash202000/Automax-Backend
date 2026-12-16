@@ -262,6 +262,9 @@ func (h *IncidentHandler) checkNazahaEdit(c *fiber.Ctx, id uuid.UUID, req *model
 			"additional_location_details": req.AdditionalLocationDetails,
 			"reporter_work_address":       req.ReporterWorkAddress,
 			"reporter_home_phone":         req.ReporterHomePhone,
+			"report_region":               req.ReportRegion,
+			"report_city":                 req.ReportCity,
+			"report_address":              req.ReportAddress,
 		}
 		for _, field := range required {
 			if v, ok := sent[field]; ok && v != nil && strings.TrimSpace(*v) == "" {

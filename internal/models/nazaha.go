@@ -36,7 +36,7 @@ var NazahaWorkflowFields = []string{
 	"reporter_phone", "previous_report_ids", "linked_incident_number", "concerned_authority_id",
 	"reporter_mobile", "reporter_nationality", "reporter_national_id", "reporter_address",
 	"reporter_gender", "content", "notes", "street", "additional_location_details",
-	"reporter_work_address", "reporter_home_phone",
+	"reporter_work_address", "reporter_home_phone", "report_region", "report_city", "report_address",
 }
 
 // NazahaFieldErrorKey returns the request field an error for a workflow field goes on.
@@ -83,6 +83,12 @@ func (r *IncidentCreateRequest) NazahaFieldValue(field string) string {
 		return r.Street
 	case "additional_location_details":
 		return r.AdditionalLocationDetails
+	case "report_region":
+		return r.ReportRegion
+	case "report_city":
+		return r.ReportCity
+	case "report_address":
+		return r.ReportAddress
 	}
 	return ""
 }
@@ -93,6 +99,7 @@ func (r *IncidentCreateRequest) TrimNazahaFields() {
 		&r.CallerNumber, &r.LinkedIncidentNumber, &r.ReporterName, &r.ReporterNationalID,
 		&r.ReporterPhone, &r.ReporterAddress, &r.ReporterWorkAddress, &r.ReporterHomePhone, &r.ReporterEmail, &r.ReporterGender,
 		&r.Content, &r.Notes, &r.City, &r.Street, &r.AdditionalLocationDetails, &r.Description, &r.Comment,
+		&r.ReportRegion, &r.ReportCity, &r.ReportAddress,
 	} {
 		*f = strings.TrimSpace(*f)
 	}
@@ -112,6 +119,7 @@ func (r *IncidentCreateRequest) TrimNazahaFields() {
 func (r *IncidentCreateRequest) ClearNazahaFields() {
 	r.CallerNumber, r.LinkedIncidentNumber, r.Content, r.Notes, r.Street = "", "", "", "", ""
 	r.AdditionalLocationDetails = ""
+	r.ReportRegion, r.ReportCity, r.ReportAddress = "", "", ""
 	r.ConcernedAuthorityID, r.ReporterNationalityID, r.LinkedIncidentID = nil, nil, nil
 	r.PreviousReportIDs = nil
 	r.ReporterNationalID, r.ReporterGender, r.ReporterAddress = "", "", ""
