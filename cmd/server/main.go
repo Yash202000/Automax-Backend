@@ -84,7 +84,7 @@ func main() {
 	sessionStore := database.NewSessionStore(redisClient)
 
 	// Initialize repositories
-	userRepo := repository.NewUserRepository(db)
+	userRepo := repository.NewUserRepository(db, cfg)
 	categoryRepo := repository.NewCategoryRepository(db)
 	classificationRepo := repository.NewClassificationRepository(db)
 	locationRepo := repository.NewLocationRepository(db)
