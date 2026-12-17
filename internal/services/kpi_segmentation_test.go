@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/automax/backend/internal/models"
@@ -212,3 +213,94 @@ func TestValidateSegmentDrafts(t *testing.T) {
 }
 
 func ptr(v float64) *float64 { return &v }
+
+// SEG-MONTH: a month belongs to exactly one quarter.
+func TestMonthInQuarter(t *testing.T) {
+	cases := []struct {
+		month, quarter int
+		want           bool
+	}{
+		{1, 1, true}, {3, 1, true}, {4, 1, false}, {4, 2, true}, {12, 4, true},
+		{9, 3, true}, {10, 3, false}, {0, 1, false}, {13, 4, false}, {-1, 1, false},
+	}
+	for _, c := range cases {
+		if got := MonthInQuarter(c.month, c.quarter); got != c.want {
+			t.Errorf("MonthInQuarter(%d, %d) = %v, want %v", c.month, c.quarter, got, c.want)
+		}
+	}
+}
+
+// SEG-PERIOD: every period is its own split, locked separately.
+func TestSegmentKeyLockIncludesPeriod(t *testing.T) {
+	k := SegmentKey{KpiCode: "K", KpiType: "strategic", Year: 2026, PeriodCode: "q1", DimensionName: "Department"}
+	seen := map[string]bool{}
+	for _, p := range []string{"q1", "jan", "h1", "annual"} {
+		k.PeriodCode = p
+		if seen[k.lockKey()] {
+			t.Fatalf("period %s shares a lock key", p)
+		}
+		seen[k.lockKey()] = true
+	}
+}
+
+// SEG-PERIOD: roll up only — a metric is segmented by its own period or a
+// longer one, and the entries of the period are its own entry codes.
+func TestSegmentEntryCodes(t *testing.T) {
+	cases := []struct {
+		freq, period string
+		want         []string
+	}{
+		{"monthly", "feb", []string{"feb"}},
+		{"Monthly", "q2", []string{"apr", "may", "jun"}},
+		{"monthly", "h2", []string{"jul", "aug", "sep", "oct", "nov", "dec"}},
+		{"monthly", "annual", []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}},
+		{"quarterly", "q3", []string{"q3"}},
+		{"quarterly", "h1", []string{"q1", "q2"}},
+		{"quarterly", "annual", []string{"q1", "q2", "q3", "q4"}},
+		{"quarterly", "jan", nil},
+		{"semi_annual", "h2", []string{"h2"}},
+		{"Semiannual", "annual", []string{"h1", "h2"}},
+		{"semi_annual", "q1", nil},
+		{"annually", "annual", []string{"annual"}},
+		{"Annual", "h1", nil},
+		{"custom", "annual", nil},
+		{"", "q1", nil},
+	}
+	for _, c := range cases {
+		got := SegmentEntryCodes(c.freq, c.period)
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("SegmentEntryCodes(%q, %q) = %v, want %v", c.freq, c.period, got, c.want)
+		}
+	}
+}
+
+func TestSegmentPeriodHelpers(t *testing.T) {
+	for in, want := range map[string]string{"Feb": "feb", " Q1 ": "q1", "H2": "h2", "annual": "annual", "year": "annual", "q5": "", "2026": "", "": ""} {
+		if got := NormalizeSegmentPeriod(in); got != want {
+			t.Errorf("NormalizeSegmentPeriod(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for code, want := range map[string][2]int{"feb": {1, 2}, "q1": {1, 0}, "q4": {4, 0}, "h1": {0, 0}, "annual": {0, 0}} {
+		q, m := SegmentPeriodQuarterMonth(code)
+		if q != want[0] || m != want[1] {
+			t.Errorf("SegmentPeriodQuarterMonth(%q) = %d,%d want %v", code, q, m, want)
+		}
+	}
+	if got := LegacySegmentPeriod(1, 2); got != "feb" {
+		t.Errorf("LegacySegmentPeriod(1,2) = %q", got)
+	}
+	if got := LegacySegmentPeriod(3, 0); got != "q3" {
+		t.Errorf("LegacySegmentPeriod(3,0) = %q", got)
+	}
+	if got := strings.Join(SegmentPeriodCodesOfType(SegPeriodMonth, 4, 6), ","); got != "apr,may,jun" {
+		t.Errorf("months of Q2 = %s", got)
+	}
+	if got := SegmentPeriodCodesOfType(SegPeriodYear, 1, 3); len(got) != 0 {
+		t.Errorf("year inside Q1 = %v, want none", got)
+	}
+	for code, want := range map[string]string{"feb": "Feb 2026", "q1": "Q1 2026", "h2": "H2 2026", "annual": "2026"} {
+		if got := SegmentPeriodLabel(code, 2026); got != want {
+			t.Errorf("SegmentPeriodLabel(%q) = %q, want %q", code, got, want)
+		}
+	}
+}

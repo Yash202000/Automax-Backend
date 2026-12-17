@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/automax/backend/internal/models"
@@ -40,6 +41,9 @@ const (
 	SegmentActualNoActual             = "no_actual"
 	SegmentActualNegative             = "negative_actual"
 	SegmentActualNoMetric             = "no_metric"
+	// SEG-MONTH: a month was chosen but the metric has no monthly values
+	// (quarterly metric: one value per quarter).
+	SegmentActualNoMonthlyValues = "no_monthly_values" // SEG-MONTH; replaced by SegmentActualPeriodTooShort (SEG-PERIOD)
 )
 
 // Allocation states of a split, as shown on the status line.
@@ -82,6 +86,9 @@ type SegmentationActual struct {
 	// period codes it was built from, in order (e.g. ["jan","mar"]).
 	Partial bool     `json:"partial"`
 	Periods []string `json:"periods"`
+	// SEG-PERIOD: the metric's own period type (month / quarter / half /
+	// year): the unit of ApprovedPeriods and RequiredPeriods.
+	PeriodUnit string `json:"period_unit"`
 }
 
 // QuarterMonthCodes returns the bare month period codes of quarter (1-4).
@@ -91,6 +98,12 @@ func QuarterMonthCodes(quarter int) []string {
 	}
 	start := (quarter - 1) * 3
 	return append([]string{}, monthPeriodCodes[start:start+3]...)
+}
+
+// MonthInQuarter reports whether month (1-12) falls in quarter (1-4).
+// SEG-MONTH.
+func MonthInQuarter(month, quarter int) bool {
+	return month >= 1 && month <= 12 && (month-1)/3+1 == quarter
 }
 
 // SegmentationPeriodCodes lists the entry period codes that make up a
@@ -110,26 +123,43 @@ func SegmentationPeriodCodes(frequency string, quarter int) []string {
 }
 
 // ResolveSegmentationActual works out the Actual of metric (of the KPI kpiID/
-// kpiType/kpiCode) for year and quarter that its segments may divide.
-func ResolveSegmentationActual(db *gorm.DB, metric *models.KpiMetric, kpiID uuid.UUID, kpiType, kpiCode string, year, quarter int) SegmentationActual {
+// kpiType/kpiCode) for year and period that its segments may divide.
+// SEG-PERIOD: period is a period code (month, quarter, half-year or
+// "annual"); the metric's entries inside it are combined the way the metric
+// aggregates entries. Was (year, quarter, month int) under SEG-MONTH.
+func ResolveSegmentationActual(db *gorm.DB, metric *models.KpiMetric, kpiID uuid.UUID, kpiType, kpiCode string, year int, period string) SegmentationActual {
 	frequency := NormalizeFrequency(MetricFrequency(db, metric, kpiCode, kpiType))
-	result := SegmentationActual{Frequency: frequency}
+	result := SegmentationActual{Frequency: frequency, PeriodUnit: FrequencyPeriodType(frequency)}
 
-	codes := SegmentationPeriodCodes(frequency, quarter)
-	if len(codes) == 0 {
+	period = NormalizeSegmentPeriod(period)
+	if result.PeriodUnit == "" {
 		result.Reason = SegmentActualUnsupportedFrequency
+		return result
+	}
+	codes := SegmentEntryCodes(frequency, period)
+	if len(codes) == 0 {
+		result.Reason = SegmentActualPeriodTooShort
 		return result
 	}
 	result.RequiredPeriods = len(codes)
 
+	// An annual entry may be recorded as "annual" or as the year ("2026").
+	query := codes
+	if result.PeriodUnit == SegPeriodYear {
+		query = []string{"annual", strconv.Itoa(year)}
+	}
 	var entries []models.KpiEntry
 	db.Where("kpi_id = ? AND kpi_type = ? AND metric_id = ? AND reporting_year = ? AND lower(period_code) IN ? AND status = ? AND organization_id IS NULL",
-		kpiID, kpiType, metric.ID, year, codes, models.KpiEntryStatusApproved).
+		kpiID, kpiType, metric.ID, year, query, models.KpiEntryStatusApproved).
 		Order(entryChronologicalOrder).Find(&entries)
 
 	approved := map[string]bool{}
 	for _, e := range entries {
-		approved[strings.ToLower(e.PeriodCode)] = true
+		c := strings.ToLower(e.PeriodCode)
+		if result.PeriodUnit == SegPeriodYear {
+			c = "annual"
+		}
+		approved[c] = true
 	}
 	result.ApprovedPeriods = len(approved)
 	// PARTIAL-QUARTER: the approved months the Actual is built from, in
@@ -269,13 +299,14 @@ type SegmentKey struct {
 	KpiType       string
 	MetricID      uuid.UUID
 	Year          int
-	Quarter       int
+	PeriodCode    string // SEG-PERIOD: "feb", "q1", "h1", "annual" (was Quarter + Month)
 	DimensionName string
 }
 
 func (k SegmentKey) lockKey() string {
-	return fmt.Sprintf("kpi_segmentation|%s|%s|%s|%d|%d|%s",
-		k.KpiType, k.KpiCode, k.MetricID, k.Year, k.Quarter, strings.ToLower(strings.TrimSpace(k.DimensionName)))
+	// SEG-PERIOD: the period code identifies the period (was quarter|month).
+	return fmt.Sprintf("kpi_segmentation|%s|%s|%s|%d|%s|%s",
+		k.KpiType, k.KpiCode, k.MetricID, k.Year, k.PeriodCode, strings.ToLower(strings.TrimSpace(k.DimensionName)))
 }
 
 // SegmentDraft is a segment as a save wants it to be. ID is nil for a new
@@ -326,8 +357,8 @@ func SaveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *
 		}
 
 		var existing []models.KpiSegmentation
-		if err := tx.Where("kpi_type = ? AND kpi_code = ? AND metric_id = ? AND year = ? AND quarter = ? AND lower(dimension_name) = lower(?)",
-			key.KpiType, key.KpiCode, key.MetricID, key.Year, key.Quarter, key.DimensionName).
+		if err := tx.Where("kpi_type = ? AND kpi_code = ? AND metric_id = ? AND year = ? AND period_code = ? AND lower(dimension_name) = lower(?)",
+			key.KpiType, key.KpiCode, key.MetricID, key.Year, key.PeriodCode, key.DimensionName). // SEG-PERIOD: period_code (was quarter + month)
 			Order("created_at ASC").Find(&existing).Error; err != nil {
 			return err
 		}
@@ -348,7 +379,7 @@ func SaveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *
 			newTotal += d.Actual
 		}
 
-		result.Actual = ResolveSegmentationActual(tx, metric, kpiID, key.KpiType, key.KpiCode, key.Year, key.Quarter)
+		result.Actual = ResolveSegmentationActual(tx, metric, kpiID, key.KpiType, key.KpiCode, key.Year, key.PeriodCode) // SEG-PERIOD
 		if err := CheckSegmentAllocation(result.Actual, currentTotal, newTotal); err != nil {
 			return err
 		}
@@ -435,9 +466,10 @@ func SaveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *
 			if d.ID != nil {
 				continue
 			}
+			quarter, month := SegmentPeriodQuarterMonth(key.PeriodCode) // SEG-PERIOD: legacy columns kept filled
 			row := models.KpiSegmentation{
 				KpiCode: key.KpiCode, KpiType: key.KpiType, MetricID: &metricID,
-				Year: key.Year, Quarter: key.Quarter, DimensionName: key.DimensionName,
+				Year: key.Year, PeriodCode: key.PeriodCode, Quarter: quarter, Month: month, DimensionName: key.DimensionName, // SEG-PERIOD
 				SegmentName: strings.TrimSpace(d.SegmentName), Zone: strings.TrimSpace(d.Zone),
 				DepartmentID: d.DepartmentID, Actual: d.Actual, Version: 1,
 				CreatedByID: userID, UpdatedByID: userID,
@@ -449,8 +481,8 @@ func SaveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *
 		}
 
 		if err := tx.Preload("Department").
-			Where("kpi_type = ? AND kpi_code = ? AND metric_id = ? AND year = ? AND quarter = ? AND lower(dimension_name) = lower(?)",
-				key.KpiType, key.KpiCode, key.MetricID, key.Year, key.Quarter, key.DimensionName).
+			Where("kpi_type = ? AND kpi_code = ? AND metric_id = ? AND year = ? AND period_code = ? AND lower(dimension_name) = lower(?)",
+				key.KpiType, key.KpiCode, key.MetricID, key.Year, key.PeriodCode, key.DimensionName). // SEG-PERIOD: period_code (was quarter + month)
 			Order("created_at ASC").Find(&result.Segments).Error; err != nil {
 			return err
 		}

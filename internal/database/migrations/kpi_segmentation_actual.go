@@ -45,15 +45,64 @@ func MigrateKpiSegmentationActual(db *gorm.DB) error {
 		log.Printf("Warning: failed to create kpi_segmentations split index: %v", err)
 	}
 
+	// SEG-MONTH: the unique rule now includes month, so "IT" can exist in
+	// the Q1 split and in the Jan split. The old index (without month) is
+	// dropped. To revert: drop idx_kpi_segmentation_unique_month, delete
+	// month splits (month <> 0), and restore the original block:
+	//   CREATE UNIQUE INDEX IF NOT EXISTS idx_kpi_segmentation_unique
+	//   ON kpi_segmentations (kpi_type, kpi_code, metric_id, year, quarter,
+	//     lower(dimension_name), lower(segment_name), lower(COALESCE(zone, '')))
+	//   WHERE deleted_at IS NULL AND metric_id IS NOT NULL
+	if err := db.Exec(`DROP INDEX IF EXISTS idx_kpi_segmentation_unique`).Error; err != nil {
+		log.Printf("Warning: failed to drop the old kpi_segmentations unique index: %v", err)
+	}
 	if err := db.Exec(`
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_kpi_segmentation_unique
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_kpi_segmentation_unique_month
 		ON kpi_segmentations (
-			kpi_type, kpi_code, metric_id, year, quarter,
+			kpi_type, kpi_code, metric_id, year, quarter, month,
 			lower(dimension_name), lower(segment_name), lower(COALESCE(zone, ''))
 		)
 		WHERE deleted_at IS NULL AND metric_id IS NOT NULL
 	`).Error; err != nil {
 		log.Printf("Warning: failed to create kpi_segmentations unique index (duplicate segments need manual cleanup): %v", err)
+	}
+
+	// SEG-PERIOD: every split has a period code ("feb", "q1", "h1",
+	// "annual"). Existing rows get theirs from quarter + month; the unique
+	// rule and the split index move to period_code. To revert: drop
+	// idx_kpi_segmentation_unique_period, delete rows with a half-year or
+	// annual period (quarter = 0), and recreate idx_kpi_segmentation_unique_month.
+	if res := db.Exec(`
+		UPDATE kpi_segmentations
+		SET period_code = CASE
+			WHEN month BETWEEN 1 AND 12 THEN (ARRAY['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'])[month]
+			ELSE 'q' || quarter
+		END
+		WHERE (period_code IS NULL OR period_code = '') AND quarter BETWEEN 1 AND 4
+	`); res.Error != nil {
+		log.Printf("Warning: failed to fill kpi_segmentations.period_code: %v", res.Error)
+	} else if res.RowsAffected > 0 {
+		log.Printf("kpi segmentation: filled period_code on %d rows", res.RowsAffected)
+	}
+	if err := db.Exec(`DROP INDEX IF EXISTS idx_kpi_segmentation_unique_month`).Error; err != nil {
+		log.Printf("Warning: failed to drop the kpi_segmentations month unique index: %v", err)
+	}
+	if err := db.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_kpi_segmentation_unique_period
+		ON kpi_segmentations (
+			kpi_type, kpi_code, metric_id, year, period_code,
+			lower(dimension_name), lower(segment_name), lower(COALESCE(zone, ''))
+		)
+		WHERE deleted_at IS NULL AND metric_id IS NOT NULL
+	`).Error; err != nil {
+		log.Printf("Warning: failed to create kpi_segmentations period unique index: %v", err)
+	}
+	if err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_kpi_segmentation_split_period
+		ON kpi_segmentations (kpi_type, kpi_code, metric_id, year, period_code)
+		WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		log.Printf("Warning: failed to create kpi_segmentations period split index: %v", err)
 	}
 
 	var legacy int64

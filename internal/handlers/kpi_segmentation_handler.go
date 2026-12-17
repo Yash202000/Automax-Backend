@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -45,21 +44,25 @@ type SegmentResponse struct {
 // segments split a metric (no metric) are grouped per KPI + quarter +
 // dimension with Legacy set and no Actual.
 type SegmentGroupResponse struct {
-	KpiID         *uuid.UUID `json:"kpi_id"`
-	KpiCode       string     `json:"kpi_code"`
-	KpiType       string     `json:"kpi_type"`
-	KpiNameEn     string     `json:"kpi_name_en"`
-	KpiNameAr     string     `json:"kpi_name_ar"`
-	MetricID      *uuid.UUID `json:"metric_id"`
-	MetricCode    string     `json:"metric_code"`
-	MetricName    string     `json:"metric_name"`
-	Unit          string     `json:"unit"`
-	Precision     int        `json:"decimal_precision"`
-	CalcType      string     `json:"calculation_type"`
-	Year          int        `json:"year"`
-	Quarter       int        `json:"quarter"`
-	DimensionName string     `json:"dimension_name"`
-	Legacy        bool       `json:"legacy"`
+	KpiID      *uuid.UUID `json:"kpi_id"`
+	KpiCode    string     `json:"kpi_code"`
+	KpiType    string     `json:"kpi_type"`
+	KpiNameEn  string     `json:"kpi_name_en"`
+	KpiNameAr  string     `json:"kpi_name_ar"`
+	MetricID   *uuid.UUID `json:"metric_id"`
+	MetricCode string     `json:"metric_code"`
+	MetricName string     `json:"metric_name"`
+	Unit       string     `json:"unit"`
+	Precision  int        `json:"decimal_precision"`
+	CalcType   string     `json:"calculation_type"`
+	Year       int        `json:"year"`
+	Quarter    int        `json:"quarter"`
+	Month      int        `json:"month"` // SEG-MONTH: 0 = whole quarter
+	// SEG-PERIOD: "feb", "q1", "h1" or "annual". Quarter / Month above are
+	// derived from it (0 for a half-year or the year).
+	PeriodCode    string `json:"period_code"`
+	DimensionName string `json:"dimension_name"`
+	Legacy        bool   `json:"legacy"`
 
 	Actual services.SegmentationActual `json:"actual"`
 	services.SegmentAllocation
@@ -115,10 +118,12 @@ func (b *segmentGroupBuilder) metric(id uuid.UUID) *models.KpiMetric {
 }
 
 // group builds the response for one split from its segments.
-func (b *segmentGroupBuilder) group(kpiType, kpiCode string, metricID *uuid.UUID, year, quarter int, dimension string, segments []models.KpiSegmentation) SegmentGroupResponse {
+// SEG-PERIOD: period code instead of quarter + month.
+func (b *segmentGroupBuilder) group(kpiType, kpiCode string, metricID *uuid.UUID, year int, period string, dimension string, segments []models.KpiSegmentation) SegmentGroupResponse {
+	quarter, month := services.SegmentPeriodQuarterMonth(period)
 	g := SegmentGroupResponse{
 		KpiCode: kpiCode, KpiType: kpiType, MetricID: metricID,
-		Year: year, Quarter: quarter, DimensionName: dimension,
+		Year: year, Quarter: quarter, Month: month, PeriodCode: period, DimensionName: dimension,
 	}
 	kpi := b.kpi(kpiType, kpiCode)
 	if kpi != nil {
@@ -136,7 +141,7 @@ func (b *segmentGroupBuilder) group(kpiType, kpiCode string, metricID *uuid.UUID
 	default:
 		m := b.metric(*metricID)
 		g.MetricCode, g.MetricName, g.Unit, g.Precision, g.CalcType = m.MetricCode, m.Name, m.Unit, m.DecimalPrecision, m.CalculationType
-		g.Actual = services.ResolveSegmentationActual(b.db, m, kpi.ID, kpiType, kpiCode, year, quarter)
+		g.Actual = services.ResolveSegmentationActual(b.db, m, kpi.ID, kpiType, kpiCode, year, period) // SEG-PERIOD
 	}
 
 	var total float64
@@ -154,7 +159,14 @@ func (b *segmentGroupBuilder) group(kpiType, kpiCode string, metricID *uuid.UUID
 
 // segmentationQuery applies the KPI access scope and the screen's filters.
 func (h *KpiPerformanceHandler) segmentationQuery(c *fiber.Ctx) *gorm.DB {
-	q := h.db.WithContext(c.UserContext()).Model(&models.KpiSegmentation{}).Preload("Department")
+	// SEG-CHART: filters moved to applySegmentationFilters so the paged
+	// groups query can reuse them without the Preload.
+	return h.applySegmentationFilters(c, h.db.WithContext(c.UserContext()).Model(&models.KpiSegmentation{}).Preload("Department"))
+}
+
+// applySegmentationFilters adds the KPI access scope and the screen's
+// filters to q (a query on kpi_segmentations). SEG-CHART.
+func (h *KpiPerformanceHandler) applySegmentationFilters(c *fiber.Ctx, q *gorm.DB) *gorm.DB {
 	scope := kpiScope(c)
 	q = scope.Apply(q, scope.CodeCondition("kpi_type", "kpi_code"))
 
@@ -170,8 +182,24 @@ func (h *KpiPerformanceHandler) segmentationQuery(c *fiber.Ctx) *gorm.DB {
 	if year, err := strconv.Atoi(c.Query("year")); err == nil {
 		q = q.Where("year = ?", year)
 	}
-	if quarter, err := strconv.Atoi(c.Query("quarter")); err == nil {
-		q = q.Where("quarter = ?", quarter)
+	// SEG-PERIOD: period filters. period = one period code; period_type =
+	// month / quarter / half / year; quarter = the quarter and its months
+	// (was quarter = ?); month = one month (0 = quarter splits, as SEG-MONTH).
+	if period := services.NormalizeSegmentPeriod(c.Query("period")); period != "" {
+		q = q.Where("period_code = ?", period)
+	}
+	if pt := c.Query("period_type"); pt != "" {
+		q = q.Where("period_code IN ?", services.SegmentPeriodCodesOfType(pt, 1, 12))
+	}
+	if quarter, err := strconv.Atoi(c.Query("quarter")); err == nil && quarter >= 1 && quarter <= 4 {
+		q = q.Where("period_code IN ?", append(services.QuarterMonthCodes(quarter), fmt.Sprintf("q%d", quarter)))
+	}
+	if month, err := strconv.Atoi(c.Query("month")); err == nil {
+		if month == 0 {
+			q = q.Where("period_code IN ?", services.SegmentPeriodCodesOfType(services.SegPeriodQuarter, 1, 12))
+		} else if month <= 12 {
+			q = q.Where("period_code = ?", services.LegacySegmentPeriod(0, month))
+		}
 	}
 	if dim := c.Query("dimension"); dim != "" {
 		q = q.Where("lower(dimension_name) = lower(?)", dim)
@@ -192,7 +220,7 @@ func escapeLike(s string) string {
 // ListSegmentation — GET /kpi/segmentation: the segments as a flat list.
 func (h *KpiPerformanceHandler) ListSegmentation(c *fiber.Ctx) error {
 	var items []models.KpiSegmentation
-	if err := h.segmentationQuery(c).Order("year DESC, quarter DESC, kpi_code ASC, dimension_name ASC, created_at ASC").Find(&items).Error; err != nil {
+	if err := h.segmentationQuery(c).Order("year DESC").Order(services.SegmentPeriodOrderSQL).Order("kpi_code ASC, dimension_name ASC, created_at ASC"). /* SEG-PERIOD */ Find(&items).Error; err != nil {
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "kpi_segment_load_failed"))
 	}
 	resp := make([]models.KpiSegmentationResponse, len(items))
@@ -205,51 +233,92 @@ func (h *KpiPerformanceHandler) ListSegmentation(c *fiber.Ctx) error {
 // ListSegmentationGroups — GET /kpi/segmentation/groups: the segments grouped
 // per split, each with its metric Actual, allocated total and status. Feeds
 // the grouped list and the stacked column graph.
+//
+// SEG-CHART: paged (page, limit; default 20, at most 100 splits a page) so
+// the screen stays fast with any number of segments. Splits are ordered by
+// KPI, metric, then newest period first, so one metric's periods stay
+// together on a page. Previously every split was returned at once, newest
+// quarter first.
 func (h *KpiPerformanceHandler) ListSegmentationGroups(c *fiber.Ctx) error {
-	var items []models.KpiSegmentation
-	if err := h.segmentationQuery(c).Order("year DESC, quarter DESC, kpi_code ASC, dimension_name ASC, created_at ASC").Find(&items).Error; err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "kpi_segment_load_failed"))
+	ctx := c.UserContext()
+	page, _ := strconv.Atoi(c.Query("page", "1"))
+	limit, _ := strconv.Atoi(c.Query("limit", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
 	}
 
-	type groupKey struct {
-		kpiType, kpiCode, metric string
-		year, quarter            int
-		dimension                string
+	type splitKey struct {
+		KpiType  string
+		KpiCode  string
+		MetricID *uuid.UUID
+		Year     int
+		Period   string `gorm:"column:period_code"` // SEG-PERIOD (was Quarter, Month)
+		Dim      string
 	}
-	var order []groupKey
-	grouped := map[groupKey][]models.KpiSegmentation{}
-	for _, s := range items {
-		metric := ""
-		if s.MetricID != nil {
-			metric = s.MetricID.String()
-		}
-		k := groupKey{s.KpiType, s.KpiCode, metric, s.Year, s.Quarter, strings.ToLower(s.DimensionName)}
-		if _, ok := grouped[k]; !ok {
-			order = append(order, k)
-		}
-		grouped[k] = append(grouped[k], s)
+	keysQuery := func() *gorm.DB {
+		return h.applySegmentationFilters(c, h.db.WithContext(ctx).Model(&models.KpiSegmentation{})).
+			Select("kpi_type, kpi_code, metric_id, year, period_code, lower(dimension_name) AS dim").
+			Group("kpi_type, kpi_code, metric_id, year, period_code, lower(dimension_name)")
 	}
 
-	builder := newSegmentGroupBuilder(h.db.WithContext(c.UserContext()))
-	groups := make([]SegmentGroupResponse, 0, len(order))
-	for _, k := range order {
-		segs := grouped[k]
-		groups = append(groups, builder.group(k.kpiType, k.kpiCode, segs[0].MetricID, k.year, k.quarter, segs[0].DimensionName, segs))
+	var total int64
+	if err := h.db.WithContext(ctx).Table("(?) AS split_keys", keysQuery()).Count(&total).Error; err != nil {
+		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(ctx, "kpi_segment_load_failed"))
 	}
-	sort.SliceStable(groups, func(i, j int) bool {
-		a, b := groups[i], groups[j]
-		if a.Year != b.Year {
-			return a.Year > b.Year
+
+	var keys []splitKey
+	if err := keysQuery().
+		Order("kpi_code ASC").
+		Order("(SELECT COALESCE(NULLIF(km.metric_code, ''), km.name) FROM kpi_metrics km WHERE km.id = kpi_segmentations.metric_id) ASC NULLS LAST").
+		Order("metric_id ASC, year DESC").Order(services.SegmentPeriodOrderSQL).Order("lower(dimension_name) ASC"). // SEG-PERIOD
+		Offset((page - 1) * limit).Limit(limit).
+		Scan(&keys).Error; err != nil {
+		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(ctx, "kpi_segment_load_failed"))
+	}
+
+	groups := make([]SegmentGroupResponse, 0, len(keys))
+	if len(keys) > 0 {
+		conds := make([]string, 0, len(keys))
+		args := make([]interface{}, 0, len(keys)*7)
+		for _, k := range keys {
+			conds = append(conds, "(kpi_type = ? AND kpi_code = ? AND metric_id IS NOT DISTINCT FROM ? AND year = ? AND period_code = ? AND lower(dimension_name) = ?)")
+			args = append(args, k.KpiType, k.KpiCode, k.MetricID, k.Year, k.Period, k.Dim)
 		}
-		if a.Quarter != b.Quarter {
-			return a.Quarter > b.Quarter
+		var items []models.KpiSegmentation
+		if err := h.segmentationQuery(c).Where(strings.Join(conds, " OR "), args...).
+			Order("created_at ASC").Find(&items).Error; err != nil {
+			return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(ctx, "kpi_segment_load_failed"))
 		}
-		if a.KpiCode != b.KpiCode {
-			return a.KpiCode < b.KpiCode
+
+		keyOf := func(kpiType, kpiCode string, metricID *uuid.UUID, year int, period string, dim string) string {
+			metric := ""
+			if metricID != nil {
+				metric = metricID.String()
+			}
+			return fmt.Sprintf("%s|%s|%s|%d|%s|%s", kpiType, kpiCode, metric, year, period, strings.ToLower(dim))
 		}
-		return a.MetricCode < b.MetricCode
-	})
-	return utils.SuccessResponse(c, fiber.StatusOK, "", groups)
+		grouped := map[string][]models.KpiSegmentation{}
+		for _, s := range items {
+			k := keyOf(s.KpiType, s.KpiCode, s.MetricID, s.Year, s.PeriodCode, s.DimensionName)
+			grouped[k] = append(grouped[k], s)
+		}
+
+		builder := newSegmentGroupBuilder(h.db.WithContext(ctx))
+		for _, k := range keys {
+			segs := grouped[keyOf(k.KpiType, k.KpiCode, k.MetricID, k.Year, k.Period, k.Dim)]
+			if len(segs) == 0 {
+				continue
+			}
+			groups = append(groups, builder.group(k.KpiType, k.KpiCode, segs[0].MetricID, k.Year, k.Period, segs[0].DimensionName, segs))
+		}
+	}
+	return utils.PaginatedSuccessResponse(c, groups, page, limit, total)
 }
 
 // GetSegmentationSplit — GET /kpi/segmentation/split?kpi_type&kpi_code&
@@ -258,21 +327,23 @@ func (h *KpiPerformanceHandler) ListSegmentationGroups(c *fiber.Ctx) error {
 func (h *KpiPerformanceHandler) GetSegmentationSplit(c *fiber.Ctx) error {
 	year, _ := strconv.Atoi(c.Query("year"))
 	quarter, _ := strconv.Atoi(c.Query("quarter"))
-	key, _, _, err := h.resolveSegmentKey(c, c.Query("kpi_type"), c.Query("kpi_code"), c.Query("metric_id"), year, quarter, c.Query("dimension"))
+	month, _ := strconv.Atoi(c.Query("month"))
+	// SEG-PERIOD: ?period=feb|q1|h1|annual; quarter + month still accepted.
+	key, _, _, err := h.resolveSegmentKey(c, c.Query("kpi_type"), c.Query("kpi_code"), c.Query("metric_id"), year, periodOf(c.Query("period"), quarter, month), c.Query("dimension"))
 	if err != nil {
 		return segmentErrorResponse(c, err)
 	}
 
 	var segments []models.KpiSegmentation
 	if err := h.db.WithContext(c.UserContext()).Preload("Department").
-		Where("kpi_type = ? AND kpi_code = ? AND metric_id = ? AND year = ? AND quarter = ? AND lower(dimension_name) = lower(?)",
-			key.KpiType, key.KpiCode, key.MetricID, key.Year, key.Quarter, key.DimensionName).
+		Where("kpi_type = ? AND kpi_code = ? AND metric_id = ? AND year = ? AND period_code = ? AND lower(dimension_name) = lower(?)",
+			key.KpiType, key.KpiCode, key.MetricID, key.Year, key.PeriodCode, key.DimensionName). // SEG-PERIOD
 		Order("created_at ASC").Find(&segments).Error; err != nil {
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "kpi_segment_load_failed"))
 	}
 	metricID := key.MetricID
 	builder := newSegmentGroupBuilder(h.db.WithContext(c.UserContext()))
-	return utils.SuccessResponse(c, fiber.StatusOK, "", builder.group(key.KpiType, key.KpiCode, &metricID, key.Year, key.Quarter, key.DimensionName, segments))
+	return utils.SuccessResponse(c, fiber.StatusOK, "", builder.group(key.KpiType, key.KpiCode, &metricID, key.Year, key.PeriodCode, key.DimensionName, segments)) // SEG-PERIOD
 }
 
 // CreateSegmentation — POST /kpi/segmentation: adds one segment to a split.
@@ -284,7 +355,7 @@ func (h *KpiPerformanceHandler) CreateSegmentation(c *fiber.Ctx) error {
 	if validationErrors := validation.ValidateStruct(c.UserContext(), &req); len(validationErrors) != 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "errors": validationErrors})
 	}
-	key, metric, kpiID, err := h.resolveSegmentKey(c, req.KpiType, req.KpiCode, req.MetricID, req.Year, req.Quarter, req.DimensionName)
+	key, metric, kpiID, err := h.resolveSegmentKey(c, req.KpiType, req.KpiCode, req.MetricID, req.Year, periodOf(req.PeriodCode, req.Quarter, req.Month), req.DimensionName) // SEG-PERIOD
 	if err != nil {
 		return segmentErrorResponse(c, err)
 	}
@@ -327,7 +398,7 @@ func (h *KpiPerformanceHandler) UpdateSegmentation(c *fiber.Ctx) error {
 	if row.MetricID == nil {
 		return segmentErrorResponse(c, errSegmentLegacy)
 	}
-	key, metric, kpiID, err := h.resolveSegmentKey(c, row.KpiType, row.KpiCode, row.MetricID.String(), row.Year, row.Quarter, row.DimensionName)
+	key, metric, kpiID, err := h.resolveSegmentKey(c, row.KpiType, row.KpiCode, row.MetricID.String(), row.Year, rowPeriod(row), row.DimensionName) // SEG-PERIOD
 	if err != nil {
 		return segmentErrorResponse(c, err)
 	}
@@ -369,7 +440,7 @@ func (h *KpiPerformanceHandler) SaveSegmentationSplit(c *fiber.Ctx) error {
 	if validationErrors := validation.ValidateStruct(c.UserContext(), &req); len(validationErrors) != 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "errors": validationErrors})
 	}
-	key, metric, kpiID, err := h.resolveSegmentKey(c, req.KpiType, req.KpiCode, req.MetricID, req.Year, req.Quarter, req.DimensionName)
+	key, metric, kpiID, err := h.resolveSegmentKey(c, req.KpiType, req.KpiCode, req.MetricID, req.Year, periodOf(req.PeriodCode, req.Quarter, req.Month), req.DimensionName) // SEG-PERIOD
 	if err != nil {
 		return segmentErrorResponse(c, err)
 	}
@@ -423,7 +494,7 @@ func (h *KpiPerformanceHandler) DeleteSegmentation(c *fiber.Ctx) error {
 		return utils.SuccessResponse(c, fiber.StatusOK, "", nil)
 	}
 
-	key, metric, kpiID, err := h.resolveSegmentKey(c, row.KpiType, row.KpiCode, row.MetricID.String(), row.Year, row.Quarter, row.DimensionName)
+	key, metric, kpiID, err := h.resolveSegmentKey(c, row.KpiType, row.KpiCode, row.MetricID.String(), row.Year, rowPeriod(row), row.DimensionName) // SEG-PERIOD
 	if errors.Is(err, errSegmentNoKpi) || errors.Is(err, errSegmentNoMetric) || errors.Is(err, services.ErrSegmentMetricMismatch) {
 		// The segment's KPI or metric was deleted: there is no Actual left to
 		// keep within, and the segment must still be removable.
@@ -466,7 +537,11 @@ func (h *KpiPerformanceHandler) ListSegmentationSummary(c *fiber.Ctx) error {
 
 	var results []SegSummary
 	scope := kpiScope(c)
+	// SEG-PERIOD: one period level only (?level=month|quarter|half|year,
+	// default year), so splits of overlapping periods are not counted twice.
+	// Was .Where("month = 0") (quarter splits only) under SEG-MONTH.
 	if err := scope.Apply(h.db.WithContext(c.UserContext()).Model(&models.KpiSegmentation{}), scope.CodeCondition("kpi_type", "kpi_code")).
+		Where("period_code IN ?", services.SegmentPeriodCodesOfType(segmentLevel(c.Query("level")), 1, 12)).
 		Select("dimension_name, segment_name, " +
 			"SUM(actual) AS total_actual, " +
 			"CASE WHEN SUM(SUM(actual)) OVER (PARTITION BY dimension_name) > 0 " +
@@ -492,12 +567,14 @@ var (
 
 // resolveSegmentKey validates a split's key and loads its KPI and metric;
 // the metric must belong to the KPI.
-func (h *KpiPerformanceHandler) resolveSegmentKey(c *fiber.Ctx, kpiType, kpiCode, metricIDRaw string, year, quarter int, dimension string) (services.SegmentKey, *models.KpiMetric, uuid.UUID, error) {
+// SEG-PERIOD: period is a period code (was quarter + month).
+func (h *KpiPerformanceHandler) resolveSegmentKey(c *fiber.Ctx, kpiType, kpiCode, metricIDRaw string, year int, period string, dimension string) (services.SegmentKey, *models.KpiMetric, uuid.UUID, error) {
 	dimension = strings.TrimSpace(dimension)
 	if !isValidKpiType(kpiType) || strings.TrimSpace(kpiCode) == "" || dimension == "" {
 		return services.SegmentKey{}, nil, uuid.Nil, errSegmentBadKey
 	}
-	if year < 2020 || year > 2040 || quarter < 1 || quarter > 4 {
+	period = services.NormalizeSegmentPeriod(period)
+	if year < 2020 || year > 2040 || period == "" {
 		return services.SegmentKey{}, nil, uuid.Nil, errSegmentBadPeriod
 	}
 	metricID, err := uuid.Parse(metricIDRaw)
@@ -521,14 +598,14 @@ func (h *KpiPerformanceHandler) resolveSegmentKey(c *fiber.Ctx, kpiType, kpiCode
 	}
 	return services.SegmentKey{
 		KpiCode: kpiCode, KpiType: kpiType, MetricID: metricID,
-		Year: year, Quarter: quarter, DimensionName: dimension,
+		Year: year, PeriodCode: period, DimensionName: dimension, // SEG-PERIOD
 	}, &metric, kpi.ID, nil
 }
 
 func (h *KpiPerformanceHandler) splitResponse(c *fiber.Ctx, key services.SegmentKey, result *services.SegmentSaveResult) SegmentGroupResponse {
 	metricID := key.MetricID
 	builder := newSegmentGroupBuilder(h.db.WithContext(c.UserContext()))
-	return builder.group(key.KpiType, key.KpiCode, &metricID, key.Year, key.Quarter, key.DimensionName, result.Segments)
+	return builder.group(key.KpiType, key.KpiCode, &metricID, key.Year, key.PeriodCode, key.DimensionName, result.Segments) // SEG-PERIOD
 }
 
 // logSegmentChanges writes one audit entry per created, updated or deleted
@@ -538,7 +615,7 @@ func (h *KpiPerformanceHandler) logSegmentChanges(c *fiber.Ctx, result *services
 		s := result.Created[i]
 		middleware.LogAction(c, h.actionLogSvc, &services.LogActionParams{
 			Action: "create", Module: "kpi", ResourceID: s.ID.String(),
-			Description: fmt.Sprintf("Created segment %s/%s (%v) for %s Q%d %d", s.DimensionName, s.SegmentName, s.Actual, s.KpiCode, s.Quarter, s.Year),
+			Description: fmt.Sprintf("Created segment %s/%s (%v) for %s %s", s.DimensionName, s.SegmentName, s.Actual, s.KpiCode, segmentPeriodLabel(s)), // SEG-MONTH: period label (was Q%d %d)
 			NewValue:    s.ToSegmentationResponse(), Status: "success",
 		})
 	}
@@ -546,7 +623,7 @@ func (h *KpiPerformanceHandler) logSegmentChanges(c *fiber.Ctx, result *services
 		ch := result.Updated[i]
 		middleware.LogAction(c, h.actionLogSvc, &services.LogActionParams{
 			Action: "update", Module: "kpi", ResourceID: ch.After.ID.String(),
-			Description: fmt.Sprintf("Updated segment %s/%s (%v → %v) for %s Q%d %d", ch.After.DimensionName, ch.After.SegmentName, ch.Before.Actual, ch.After.Actual, ch.After.KpiCode, ch.After.Quarter, ch.After.Year),
+			Description: fmt.Sprintf("Updated segment %s/%s (%v → %v) for %s %s", ch.After.DimensionName, ch.After.SegmentName, ch.Before.Actual, ch.After.Actual, ch.After.KpiCode, segmentPeriodLabel(ch.After)), // SEG-MONTH: period label
 			OldValue:    ch.Before.ToSegmentationResponse(), NewValue: ch.After.ToSegmentationResponse(), Status: "success",
 		})
 	}
@@ -554,10 +631,44 @@ func (h *KpiPerformanceHandler) logSegmentChanges(c *fiber.Ctx, result *services
 		s := result.Deleted[i]
 		middleware.LogAction(c, h.actionLogSvc, &services.LogActionParams{
 			Action: "delete", Module: "kpi", ResourceID: s.ID.String(),
-			Description: fmt.Sprintf("Deleted segment %s/%s (%v) for %s Q%d %d", s.DimensionName, s.SegmentName, s.Actual, s.KpiCode, s.Quarter, s.Year),
+			Description: fmt.Sprintf("Deleted segment %s/%s (%v) for %s %s", s.DimensionName, s.SegmentName, s.Actual, s.KpiCode, segmentPeriodLabel(s)), // SEG-MONTH: period label
 			OldValue:    s.ToSegmentationResponse(), Status: "success",
 		})
 	}
+}
+
+// segmentPeriodLabel is "Feb 2026", "Q1 2026", "H1 2026" or "2026".
+// SEG-PERIOD (was quarter / month based, SEG-MONTH).
+func segmentPeriodLabel(s models.KpiSegmentation) string {
+	return services.SegmentPeriodLabel(rowPeriod(s), s.Year)
+}
+
+// periodOf is a request's period: period_code, or else the quarter and
+// optional month older clients send. SEG-PERIOD.
+func periodOf(code string, quarter, month int) string {
+	if code != "" {
+		return code
+	}
+	return services.LegacySegmentPeriod(quarter, month)
+}
+
+// rowPeriod is a segment's period code (from quarter + month on a row
+// saved before period_code existed). SEG-PERIOD.
+func rowPeriod(s models.KpiSegmentation) string {
+	if s.PeriodCode != "" {
+		return s.PeriodCode
+	}
+	return services.LegacySegmentPeriod(s.Quarter, s.Month)
+}
+
+// segmentLevel is a valid period type for summaries, year by default.
+// SEG-PERIOD.
+func segmentLevel(level string) string {
+	switch level {
+	case services.SegPeriodMonth, services.SegPeriodQuarter, services.SegPeriodHalf, services.SegPeriodYear:
+		return level
+	}
+	return services.SegPeriodYear
 }
 
 func segmentUserID(c *fiber.Ctx) *uuid.UUID {

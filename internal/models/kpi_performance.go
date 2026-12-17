@@ -709,6 +709,8 @@ type KpiSegmentation struct {
 	Metric        *KpiMetric     `gorm:"foreignKey:MetricID" json:"metric,omitempty"`
 	Year          int            `gorm:"not null" json:"year"`
 	Quarter       int            `gorm:"not null" json:"quarter"`
+	PeriodCode    string         `gorm:"size:20;not null;default:''" json:"period_code"` // SEG-PERIOD: "feb", "q1", "h1" or "annual"; quarter/month below kept filled for revert
+	Month         int            `gorm:"not null;default:0" json:"month"`                // SEG-MONTH: 0 = whole quarter; 1-12 = one month (monthly metrics), a split of its own
 	DimensionName string         `gorm:"size:100;not null" json:"dimension_name"`
 	SegmentName   string         `gorm:"size:255;not null" json:"segment_name"`
 	Actual        float64        `gorm:"not null;default:0" json:"actual"`
@@ -742,7 +744,9 @@ type KpiSegmentationRequest struct {
 	KpiType       string  `json:"kpi_type" validate:"required,oneof=strategic operational award"`
 	MetricID      string  `json:"metric_id" validate:"required,uuid"`
 	Year          int     `json:"year" validate:"required,min=2020,max=2040"`
-	Quarter       int     `json:"quarter" validate:"required,min=1,max=4"`
+	Quarter       int     `json:"quarter" validate:"omitempty,min=1,max=4"` // SEG-PERIOD: was required; used only when period_code is empty
+	Month         int     `json:"month" validate:"min=0,max=12"`            // SEG-MONTH: optional, 0 = whole quarter
+	PeriodCode    string  `json:"period_code" validate:"max=20"`            // SEG-PERIOD: "feb", "q1", "h1", "annual"
 	DimensionName string  `json:"dimension_name" validate:"required,max=100"`
 	SegmentName   string  `json:"segment_name" validate:"required,max=255"`
 	Actual        float64 `json:"actual" validate:"gte=0"`
@@ -772,7 +776,9 @@ type KpiSegmentationSplitRequest struct {
 	KpiType       string `json:"kpi_type" validate:"required,oneof=strategic operational award"`
 	MetricID      string `json:"metric_id" validate:"required,uuid"`
 	Year          int    `json:"year" validate:"required,min=2020,max=2040"`
-	Quarter       int    `json:"quarter" validate:"required,min=1,max=4"`
+	Quarter       int    `json:"quarter" validate:"omitempty,min=1,max=4"` // SEG-PERIOD: was required; used only when period_code is empty
+	Month         int    `json:"month" validate:"min=0,max=12"`            // SEG-MONTH: optional, 0 = whole quarter
+	PeriodCode    string `json:"period_code" validate:"max=20"`            // SEG-PERIOD: "feb", "q1", "h1", "annual"
 	DimensionName string `json:"dimension_name" validate:"required,max=100"`
 	// Required (an empty list deletes the whole split; a missing one is
 	// refused so a malformed request cannot do that by accident).
@@ -795,6 +801,8 @@ type KpiSegmentationResponse struct {
 	MetricID      *uuid.UUID               `json:"metric_id"`
 	Year          int                      `json:"year"`
 	Quarter       int                      `json:"quarter"`
+	Month         int                      `json:"month"`       // SEG-MONTH
+	PeriodCode    string                   `json:"period_code"` // SEG-PERIOD
 	DimensionName string                   `json:"dimension_name"`
 	SegmentName   string                   `json:"segment_name"`
 	Actual        float64                  `json:"actual"`
@@ -814,6 +822,8 @@ func (s *KpiSegmentation) ToSegmentationResponse() KpiSegmentationResponse {
 		MetricID:      s.MetricID,
 		Year:          s.Year,
 		Quarter:       s.Quarter,
+		Month:         s.Month,      // SEG-MONTH
+		PeriodCode:    s.PeriodCode, // SEG-PERIOD
 		DimensionName: s.DimensionName,
 		SegmentName:   s.SegmentName,
 		Actual:        s.Actual,
