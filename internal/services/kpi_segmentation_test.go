@@ -304,3 +304,29 @@ func TestSegmentPeriodHelpers(t *testing.T) {
 		}
 	}
 }
+
+// SEG-EXACT: a saved split must total at most the Actual, even when lowering an over split.
+func TestCheckSegmentAllocationExact(t *testing.T) {
+	v := 86.0
+	avail := SegmentationActual{Available: true, Actual: &v}
+	var over *ErrSegmentAllocationExceeded
+	var notEqual *ErrSegmentAllocationNotEqual
+	var unavailable *ErrSegmentActualUnavailable
+
+	if err := CheckSegmentAllocationExact(avail, 2, 86); err != nil {
+		t.Fatalf("equal total: %v", err)
+	}
+	if err := CheckSegmentAllocationExact(avail, 2, 92); !errors.As(err, &over) || over.Over != 6 {
+		t.Fatalf("over total: %v", err)
+	}
+	if err := CheckSegmentAllocationExact(avail, 2, 80); err != nil { // SEG-EXACT v2: less than the Actual is allowed
+		t.Fatalf("partial total: %v", err)
+	}
+	_ = notEqual
+	if err := CheckSegmentAllocationExact(SegmentationActual{}, 1, 5); !errors.As(err, &unavailable) {
+		t.Fatalf("unavailable Actual: %v", err)
+	}
+	if err := CheckSegmentAllocationExact(SegmentationActual{}, 0, 0); err != nil {
+		t.Fatalf("clearing a split: %v", err)
+	}
+}

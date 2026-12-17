@@ -445,7 +445,8 @@ func (h *KpiPerformanceHandler) SaveSegmentationSplit(c *fiber.Ctx) error {
 		return segmentErrorResponse(c, err)
 	}
 
-	result, err := services.SaveSegmentSplit(c.UserContext(), h.db, key, metric, kpiID, segmentUserID(c),
+	// SEG-EXACT: the dialog's save needs segments == metric Actual (was SaveSegmentSplit).
+	result, err := services.SaveSegmentSplitExact(c.UserContext(), h.db, key, metric, kpiID, segmentUserID(c),
 		func(existing []models.KpiSegmentation) ([]services.SegmentDraft, error) {
 			current := make(map[uuid.UUID]*uuid.UUID, len(existing))
 			for _, s := range existing {
@@ -713,8 +714,13 @@ func segmentErrorResponse(c *fiber.Ctx, err error) error {
 	}
 
 	var exceeded *services.ErrSegmentAllocationExceeded
+	var notEqual *services.ErrSegmentAllocationNotEqual // SEG-EXACT
 	var unavailable *services.ErrSegmentActualUnavailable
 	switch {
+	case errors.As(err, &notEqual): // SEG-EXACT
+		return fail(fiber.StatusUnprocessableEntity, "SEGMENT_ALLOCATION_NOT_EQUAL",
+			i18n.Tf(ctx, "kpi_segment_allocation_not_equal_fmt", notEqual.Allocated, notEqual.Actual, notEqual.Remaining),
+			fiber.Map{"actual": notEqual.Actual, "allocated": notEqual.Allocated, "remaining": notEqual.Remaining})
 	case errors.As(err, &exceeded):
 		return fail(fiber.StatusUnprocessableEntity, "SEGMENT_ALLOCATION_EXCEEDED",
 			i18n.Tf(ctx, "kpi_segment_allocation_exceeded_fmt", exceeded.Allocated, exceeded.Over, exceeded.Actual),
