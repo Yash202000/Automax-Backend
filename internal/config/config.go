@@ -30,7 +30,6 @@ type Config struct {
 	CountryCode                 string // env: COUNTRY_CODE (e.g. +966, +91)
 	Escalation                  EscalationConfig
 	ReadyToClose                ReadyToCloseConfig
-	SmsFeedback                 SmsFeedbackConfig
 	Documenta                   DocumentaConfig
 	KpiDocumenta                DocumentaConfig
 	AIQuality                   AIQualityConfig
@@ -284,13 +283,6 @@ type EscalationConfig struct {
 	DailyMinute  int
 	WeeklyHour   int
 	WeeklyMinute int
-}
-
-// SmsFeedbackConfig controls the delayed SMS fallback sent when the WhatsApp chatbot
-// has not received a response within the configured window after a final-close transition.
-type SmsFeedbackConfig struct {
-	// DelayMinutes is how long to wait before sending the SMS fallback. env: SMS_FEEDBACK_DELAY_MINUTES (default: 2880)
-	DelayMinutes int
 }
 
 type ReadyToCloseConfig struct {
@@ -674,9 +666,6 @@ func Load() *Config {
 		},
 		Integration: IntegrationConfig{
 			SecretsKey: getEnv("INTEGRATION_SECRETS_KEY", ""),
-		},
-		SmsFeedback: SmsFeedbackConfig{
-			DelayMinutes: getEnvAsInt("SMS_FEEDBACK_DELAY_MINUTES", 0),
 		},
 		Cintrix: CintrixConfig{
 			URL:           getEnv("CINTRIX_URL", ""),

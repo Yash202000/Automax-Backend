@@ -57,7 +57,8 @@ func (h *ConfigHandler) respondError(c *fiber.Ctx, err error) error {
 		errors.Is(err, models.ErrConfigValueNotJSON), errors.Is(err, models.ErrConfigInvalidEnvironment),
 		errors.Is(err, models.ErrConfigPublicSecret), errors.Is(err, models.ErrConfigAttachmentType),
 		errors.Is(err, models.ErrConfigAttachmentKeyBad), errors.Is(err, models.ErrConfigAttachmentModuleReserved),
-		errors.Is(err, models.ErrConfigAttachmentsManaged):
+		errors.Is(err, models.ErrConfigAttachmentsManaged),
+		errors.Is(err, models.ErrConfigValueInvalid):
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, err.Error()))
 	case errors.As(err, new(*services.SystemAttachmentError)):
 		return writeSystemAttachmentError(c, err)

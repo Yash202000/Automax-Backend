@@ -25,17 +25,15 @@ type actionExecutor struct {
 	incidentRepo           repository.IncidentRepository
 	userRepo               repository.UserRepository
 	notificationService    *NotificationService
-	smsFeedbackPendingRepo repository.SmsFeedbackPendingRepository
 	httpClient             *http.Client
 }
 
 // NewActionExecutor creates a new action executor
-func NewActionExecutor(incidentRepo repository.IncidentRepository, userRepo repository.UserRepository, notificationService *NotificationService, smsFeedbackPendingRepo repository.SmsFeedbackPendingRepository) ActionExecutor {
+func NewActionExecutor(incidentRepo repository.IncidentRepository, userRepo repository.UserRepository, notificationService *NotificationService) ActionExecutor {
 	return &actionExecutor{
 		incidentRepo:           incidentRepo,
 		userRepo:               userRepo,
 		notificationService:    notificationService,
-		smsFeedbackPendingRepo: smsFeedbackPendingRepo,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
@@ -89,27 +87,10 @@ func (e *actionExecutor) ExecuteAction(ctx context.Context, action *models.Trans
 	case "email":
 		return e.executeEmail(ctx, action, incident, transition, performedBy)
 	case "sms":
-		// On final-close, only "caller" recipient SMS is deferred to the SLA monitor
-		// (sent only if WhatsApp chatbot receives no response within the delay window).
-		// All other recipients (assignee, reporter, creator, custom, etc.) send immediately.
+		// On final-close the citizen's feedback request is sent from Admin > Feedback settings,
+		// so a workflow "caller" SMS action is skipped here to avoid sending it twice.
 		if transition != nil && transition.IsFinalClose && hasCallerRecipient(action) {
-			log.Printf("[ActionExecutor] incident=%s action=%q — caller SMS deferred (IsFinalClose), WhatsApp window active",
-				incident.IncidentNumber, action.Name)
-			if e.smsFeedbackPendingRepo == nil {
-				log.Printf("[SMS] flow=action: incident=%s action=%q — caller SMS deferred but smsFeedbackPendingRepo is nil, SMS will NOT be sent", incident.IncidentNumber, action.Name)
-			}
-			if e.smsFeedbackPendingRepo != nil {
-				var cfg SmsConfig
-				if err := json.Unmarshal([]byte(action.Config), &cfg); err == nil && cfg.TemplateCode != "" {
-					lang := cfg.Language
-					if lang == "" {
-						lang = "ar"
-					}
-					if err := e.smsFeedbackPendingRepo.SetTemplateCode(ctx, incident.ID, cfg.TemplateCode, lang); err != nil {
-						log.Printf("[ActionExecutor] incident=%s — failed to set template_code on pending SMS record: %v", incident.IncidentNumber, err)
-					}
-				}
-			}
+			log.Printf("[ActionExecutor] incident=%s action=%q — caller SMS skipped on final close (feedback is configured in Admin > Feedback)", incident.IncidentNumber, action.Name)
 			return nil
 		}
 		return e.executeSms(ctx, action, incident, transition, performedBy)

@@ -28,6 +28,7 @@ var (
 	ErrConfigAttachmentModuleReserved = errors.New("config_attachment_module_reserved")
 	ErrConfigAttachmentsManaged       = errors.New("config_attachments_managed")
 	ErrConfigAttachmentExists         = errors.New("config_attachment_exists")
+	ErrConfigValueInvalid             = errors.New("config_value_invalid")
 )
 
 const (

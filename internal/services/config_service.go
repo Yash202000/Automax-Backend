@@ -186,6 +186,9 @@ func (s *configService) createConfig(ctx context.Context, req *models.ConfigCrea
 	if !json.Valid(req.Value) {
 		return nil, models.ErrConfigValueNotJSON
 	}
+	if err := validateFeedbackConfig(module, name, req.Value); err != nil {
+		return nil, err
+	}
 
 	// The environment is optional: blank means the server's own environment (APP_ENV).
 	env := strings.ToLower(strings.TrimSpace(req.Environment))
@@ -313,6 +316,9 @@ func (s *configService) update(ctx context.Context, cfg *models.Config, req *mod
 	if len(req.Value) > 0 {
 		if !json.Valid(req.Value) {
 			return nil, nil, models.ErrConfigValueNotJSON
+		}
+		if err := validateFeedbackConfig(cfg.Module, cfg.Name, req.Value); err != nil {
+			return nil, nil, err
 		}
 		cfg.Value = req.Value
 	}

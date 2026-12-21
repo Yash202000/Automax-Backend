@@ -187,6 +187,13 @@ func main() {
 		log.Printf("Warning: Failed to load config cache: %v", err)
 	}
 	configService.StartCacheRefresh(context.Background(), time.Minute)
+
+	// CFG-01/02/03 defaults (feedback module). Existing rows are never touched.
+	if err := configRepo.CreateIfMissing(context.Background(), services.FeedbackConfigDefaults(configService.Environment())); err != nil {
+		log.Printf("seed feedback config failed: %v", err)
+	} else if err := configService.LoadCache(context.Background()); err != nil {
+		log.Printf("reload config cache failed: %v", err)
+	}
 	settingsService := services.NewSettingsService(settingsRepo)
 	presenceService := services.NewPresenceService(redisClient)
 	escalationPolicyService := services.NewEscalationPolicyService(escalationPolicyRepo, userRepo)
@@ -201,6 +208,7 @@ func main() {
 	feedbackTemplateService := services.NewFeedbackTemplateService(feedbackTemplateRepo)
 	finalCloseWhatsAppFeedbackSessionService := services.NewFinalCloseWhatsAppFeedbackSessionService(cfg.FinalCloseWhatsAppFeedback.SessionBaseURL)
 	publicFeedbackService := services.NewIncidentPublicFeedbackService(publicFeedbackRepo, incidentRepo, notificationService, incidentService, workflowRepo, classificationRepo, finalCloseWhatsAppFeedbackSessionService)
+	publicFeedbackService.SetConfigService(configService) // CFG-01: read from the configs store
 	commentTemplateService := services.NewCommentTemplateService(commentTemplateRepo)
 	incidentDraftService := services.NewIncidentDraftService(incidentDraftRepo, minioStorage, redisClient, cfg.IncidentDraft, configService)
 
@@ -241,10 +249,9 @@ func main() {
 	incidentService.SetIvrSmsLinkRepo(ivrSmsLinkRepo)
 	incidentService.SetConfig(cfg)
 	incidentService.SetNATSClient(natsClient)
-	smsFeedbackPendingRepo := repository.NewSmsFeedbackPendingRepository(db)
-	incidentService.SetActionExecutor(services.NewActionExecutor(incidentRepo, userRepo, notificationService, smsFeedbackPendingRepo))
+	actionExecutor := services.NewActionExecutor(incidentRepo, userRepo, notificationService)
+	incidentService.SetActionExecutor(actionExecutor)
 	incidentService.SetPublicFeedbackRepo(publicFeedbackRepo)
-	incidentService.SetSmsFeedbackPendingRepo(smsFeedbackPendingRepo, cfg.SmsFeedback.DelayMinutes)
 
 	// External Integration
 	integrationRepo := repository.NewIntegrationRepository(db)
@@ -263,8 +270,11 @@ func main() {
 		}
 	}
 	log.Printf("SLA Monitor interval: %d minutes", slaIntervalMinutes)
-	smsFeedbackService := services.NewSmsFeedbackService(smsFeedbackPendingRepo, incidentRepo, notificationService, finalCloseWhatsAppFeedbackSessionService)
-	slaMonitor := services.NewSLAMonitor(incidentRepo, escalationService, escalationGroupService, readyToCloseService, smsFeedbackService, time.Duration(slaIntervalMinutes)*time.Minute)
+	feedbackDispatchService := services.NewFeedbackDispatchService(
+		services.NewFeedbackSettingsService(configService),
+		repository.NewFeedbackDispatchRepository(db), incidentRepo, publicFeedbackRepo, integrationRepo, integrationExecutor, notificationService)
+	incidentService.SetFeedbackDispatcher(feedbackDispatchService)
+	slaMonitor := services.NewSLAMonitor(incidentRepo, escalationService, escalationGroupService, readyToCloseService, feedbackDispatchService, time.Duration(slaIntervalMinutes)*time.Minute)
 	ctx := context.Background()
 	slaMonitor.Start(ctx)
 	defer slaMonitor.Stop()

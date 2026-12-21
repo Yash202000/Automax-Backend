@@ -167,9 +167,8 @@ type IncidentService interface {
 	// SetPublicFeedbackRepo wires in the feedback repo so IsFinalClose transitions can
 	// pre-create a feedback record and embed a direct GenerateFeedbackToken URL in the SMS.
 	SetPublicFeedbackRepo(repo repository.IncidentPublicFeedbackRepository)
-	// SetSmsFeedbackPendingRepo wires in the SMS feedback pending repo and delay hours.
-	// The SLA monitor will send the SMS only if no WhatsApp response is received within delayHours.
-	SetSmsFeedbackPendingRepo(repo repository.SmsFeedbackPendingRepository, delayHours int)
+	// SetFeedbackDispatcher wires the sender for feedback requests (Admin > Feedback settings).
+	SetFeedbackDispatcher(d FeedbackDispatcher)
 	// SetIvrSmsLinkRepo wires in the IvrSmsLinkRepository (called post-construction).
 	SetIvrSmsLinkRepo(repo repository.IvrSmsLinkRepository)
 	// SetConfig wires in the app config (called post-construction).
@@ -207,8 +206,7 @@ type incidentService struct {
 	momraStatusSyncService  MOMRAStatusSyncService
 	actionExecutor          ActionExecutor
 	publicFeedbackRepo      repository.IncidentPublicFeedbackRepository
-	smsFeedbackPendingRepo  repository.SmsFeedbackPendingRepository
-	smsFeedbackDelayMinutes int
+	feedbackDispatcher      FeedbackDispatcher
 	ivrSmsLinkRepo          repository.IvrSmsLinkRepository
 	rrCounters              map[string]int64
 	rrMu                    sync.Mutex
@@ -307,10 +305,7 @@ func (s *incidentService) SetPublicFeedbackRepo(repo repository.IncidentPublicFe
 	s.publicFeedbackRepo = repo
 }
 
-func (s *incidentService) SetSmsFeedbackPendingRepo(repo repository.SmsFeedbackPendingRepository, delayMinutes int) {
-	s.smsFeedbackPendingRepo = repo
-	s.smsFeedbackDelayMinutes = delayMinutes
-}
+func (s *incidentService) SetFeedbackDispatcher(d FeedbackDispatcher) { s.feedbackDispatcher = d }
 
 // convertibleStateCode returns the workflow state code an incident must be in
 // to be eligible for conversion to a request. Configurable via
@@ -4992,43 +4987,22 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 	log.Printf("[ExecuteTransition] incident=%s transition=%s — PreviousAssigneeIDs(%d) CurrentAssigneeID=%v",
 		incident.IncidentNumber, transition.Name, len(preTxAssigneeIDs), updated.AssigneeID)
 
-	// IsFinalClose: pre-create a pending feedback record so BuildIncidentVariables can call
-	// GenerateFeedbackToken with a real feedbackID, producing a direct submit URL in {{feedback_url}}.
-	// Also schedule the SMS fallback via SmsFeedbackPending — the SMS is NOT sent immediately;
-	// the SLA monitor will send it only if the WhatsApp chatbot receives no response within the delay window.
+	// IsFinalClose: pre-create a pending feedback record so {{feedback_url}} carries a real, signed
+	// feedback id, then hand over to the dispatcher, which sends the feedback request exactly as
+	// configured in Admin > Feedback (channels, templates, fallback wait, max attempts).
 	if transition.IsFinalClose && s.publicFeedbackRepo != nil {
 		mobileNo := updated.ReporterPhone
 		if mobileNo == "" && updated.Reporter != nil {
 			mobileNo = updated.Reporter.Phone
 		}
-		f := &models.IncidentPublicFeedback{
-			IncidentID: incidentID,
-			MobileNo:   mobileNo,
-			Source:     "sms",
-			CreatedBy:  userID,
-		}
-		if err := s.publicFeedbackRepo.Create(ctx, f); err == nil {
-			updated.FeedbackID = &f.ID
-			// Schedule delayed SMS fallback.
-			if s.smsFeedbackPendingRepo != nil {
-				delayMinutes := s.smsFeedbackDelayMinutes
-				closedAt := time.Now()
-				pending := &models.SmsFeedbackPending{
-					IncidentID:  incidentID,
-					FeedbackID:  f.ID,
-					MobileNo:    mobileNo,
-					ClosedAt:    closedAt,
-					ScheduledAt: closedAt.Add(time.Duration(delayMinutes) * time.Minute),
-				}
-				if err := s.smsFeedbackPendingRepo.Create(ctx, pending); err != nil {
-					log.Printf("[SmsFeedback] failed to create pending SMS record for incident %s: %v", incidentID, err)
-				} else {
-					log.Printf("[SmsFeedback] incident=%s — SMS fallback scheduled at %s (delay=%dm)",
-						incidentID, pending.ScheduledAt.Format(time.RFC3339), delayMinutes)
-				}
-			}
-		} else {
+		f := &models.IncidentPublicFeedback{IncidentID: incidentID, MobileNo: mobileNo, Source: "sms", CreatedBy: userID}
+		if err := s.publicFeedbackRepo.Create(ctx, f); err != nil {
 			log.Printf("[ExecuteTransition] failed to pre-create feedback record for IsFinalClose incident %s: %v", incidentID, err)
+		} else {
+			updated.FeedbackID = &f.ID
+			if s.feedbackDispatcher != nil {
+				s.feedbackDispatcher.Schedule(ctx, updated, f.ID)
+			}
 		}
 	}
 
