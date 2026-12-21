@@ -2073,11 +2073,12 @@ func (r *incidentRepository) LinkFeedbackToTransition(ctx context.Context, feedb
 
 // HasWhatsAppFeedback returns true if a WhatsApp chatbot feedback row already exists
 // for this incident (transition_history_id IS NULL = chatbot submission, not a transition).
+// Public (SMS/web) feedback rows share the table but always carry data, so they are excluded.
 func (r *incidentRepository) HasWhatsAppFeedback(ctx context.Context, incidentID uuid.UUID) (bool, error) {
 	var count int64
 	err := r.db.WithContext(ctx).
 		Model(&models.IncidentFeedback{}).
-		Where("incident_id = ? AND transition_history_id IS NULL", incidentID).
+		Where("incident_id = ? AND transition_history_id IS NULL AND data IS NULL", incidentID).
 		Count(&count).Error
 	return count > 0, err
 }

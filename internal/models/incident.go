@@ -287,7 +287,21 @@ type IncidentFeedback struct {
 	// Link to transition if feedback was part of a transition
 	TransitionHistoryID *uuid.UUID `gorm:"type:uuid" json:"transition_history_id"`
 
+	// Data holds public-feedback-only fields (see IncidentFeedbackData).
+	Data *IncidentFeedbackData `gorm:"type:json;serializer:json" json:"-"`
+
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// IncidentFeedbackData is the JSON payload stored in incident_feedbacks.data for public feedback.
+type IncidentFeedbackData struct {
+	MobileNo    string     `json:"mobile_no,omitempty"`
+	Source      string     `json:"source,omitempty"`
+	Satisfied   *bool      `json:"satisfied,omitempty"`
+	SubmittedAt *time.Time `json:"submitted_at,omitempty"`
+	Meta        string     `json:"meta,omitempty"`
+	ReporterID  *uuid.UUID `json:"reporter_id,omitempty"`
+	ComplaintID *uuid.UUID `json:"complaint_id,omitempty"`
 }
 
 func (f *IncidentFeedback) BeforeCreate(tx *gorm.DB) error {

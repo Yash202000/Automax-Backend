@@ -132,7 +132,6 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 		&models.IncidentComment{},
 		&models.IncidentAttachment{},
 		&models.IncidentFeedback{},
-		&models.IncidentPublicFeedback{},
 		&models.FeedbackDispatch{},
 		&models.IncidentTransitionHistory{},
 		&models.IncidentRevision{},
