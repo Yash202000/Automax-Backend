@@ -1207,6 +1207,7 @@ var messages = map[string][2]string{
 	"config_version_conflict":           {"This config was modified by someone else; reload and try again", "تم تعديل هذا الإعداد بواسطة مستخدم آخر؛ أعد التحميل وحاول مرة أخرى"},
 	"config_name_required":              {"Config module and name are required", "الوحدة واسم الإعداد مطلوبان"},
 	"config_name_invalid":               {"Module may only contain lowercase letters and numbers; name may also contain underscore (max 100 characters)", "يمكن أن تحتوي الوحدة على أحرف إنجليزية صغيرة وأرقام فقط، ويمكن أن يحتوي الاسم أيضًا على شرطة سفلية (100 حرف كحد أقصى)"},
+	"config_value_invalid":              {"Config value is invalid for this setting (check type and allowed range)", "قيمة الإعداد غير صالحة لهذا الإعداد (تحقق من النوع والنطاق المسموح)"},
 	"config_value_not_json":             {"Config value must be valid JSON", "يجب أن تكون قيمة الإعداد بصيغة JSON صالحة"},
 	"config_invalid_environment":        {"environment must be one of: dev, staging, prod", "يجب أن تكون البيئة إحدى القيم: dev أو staging أو prod"},
 	"report_ids_invalid":                {"ids must contain between 1 and 50 incident ids", "يجب أن تحتوي ids على من 1 إلى 50 معرّف بلاغ"},

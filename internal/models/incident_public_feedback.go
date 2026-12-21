@@ -4,39 +4,86 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
-// IncidentPublicFeedback is a two-phase feedback record: created by staff (Phase 1),
-// submitted by the public via a signed URL (Phase 2).
+// IncidentPublicFeedback is the in-memory view of a two-phase public feedback record:
+// created by staff (Phase 1), submitted by the public via a signed URL (Phase 2).
+// It is NOT a table: rows live in incident_feedbacks (extra fields in the data JSON column)
+// (see ToFeedbackRow / IncidentPublicFeedbackFromRow).
 type IncidentPublicFeedback struct {
-	ID         uuid.UUID `gorm:"type:uuid;primary_key"    json:"id"`
-	IncidentID uuid.UUID `gorm:"type:uuid;index;not null" json:"incident_id"`
+	ID         uuid.UUID
+	IncidentID uuid.UUID
 
-	MobileNo  string  `gorm:"size:50"   json:"mobile_no"`
-	Satisfied *bool   `gorm:"type:bool" json:"satisfied"` // nil until Phase 2
-	Comment   *string `gorm:"type:text" json:"comment"`   // nil until Phase 2
+	MobileNo  string
+	Satisfied *bool   // nil until Phase 2
+	Comment   *string // nil until Phase 2
 
-	Source string `gorm:"size:50"   json:"source"` // sms, email, web
-	Meta   string `gorm:"type:text" json:"meta"`   // optional JSON blob
+	Source string // sms, email, web
+	Meta   string // optional JSON blob
 
-	ReporterID *uuid.UUID `gorm:"type:uuid;index"          json:"reporter_id"`
-	CreatedBy  uuid.UUID  `gorm:"type:uuid;index;not null" json:"created_by"`
+	ReporterID *uuid.UUID
+	CreatedBy  uuid.UUID
 
 	// Set when a "not satisfied" submission auto-creates a complaint.
-	ComplaintID *uuid.UUID `gorm:"type:uuid;index" json:"complaint_id"`
+	ComplaintID *uuid.UUID
 
-	CreatedAt   time.Time      `json:"created_at"`
-	SubmittedAt *time.Time     `json:"submitted_at"` // nil until Phase 2
-	UpdatedAt   time.Time      `json:"updated_at"`
-	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
+	CreatedAt   time.Time
+	SubmittedAt *time.Time // nil until Phase 2
+	UpdatedAt   time.Time
 }
 
-func (f *IncidentPublicFeedback) BeforeCreate(tx *gorm.DB) error {
-	if f.ID == uuid.Nil {
-		f.ID = uuid.New()
+// ToFeedbackRow converts the public view into its incident_feedbacks row.
+func (f *IncidentPublicFeedback) ToFeedbackRow() *IncidentFeedback {
+	comment := ""
+	if f.Comment != nil {
+		comment = *f.Comment
 	}
-	return nil
+	return &IncidentFeedback{
+		ID:          f.ID,
+		IncidentID:  f.IncidentID,
+		Comment:     comment,
+		CreatedByID: f.CreatedBy,
+		Data: &IncidentFeedbackData{
+			MobileNo:    f.MobileNo,
+			Source:      f.Source,
+			Satisfied:   f.Satisfied,
+			SubmittedAt: f.SubmittedAt,
+			Meta:        f.Meta,
+			ReporterID:  f.ReporterID,
+			ComplaintID: f.ComplaintID,
+		},
+		CreatedAt: f.CreatedAt,
+	}
+}
+
+// IncidentPublicFeedbackFromRow converts an incident_feedbacks row into the public view.
+func IncidentPublicFeedbackFromRow(r *IncidentFeedback) *IncidentPublicFeedback {
+	d := r.Data
+	if d == nil {
+		d = &IncidentFeedbackData{}
+	}
+	f := &IncidentPublicFeedback{
+		ID:          r.ID,
+		IncidentID:  r.IncidentID,
+		MobileNo:    d.MobileNo,
+		Satisfied:   d.Satisfied,
+		Source:      d.Source,
+		Meta:        d.Meta,
+		ReporterID:  d.ReporterID,
+		CreatedBy:   r.CreatedByID,
+		ComplaintID: d.ComplaintID,
+		CreatedAt:   r.CreatedAt,
+		SubmittedAt: d.SubmittedAt,
+		UpdatedAt:   r.CreatedAt,
+	}
+	if d.SubmittedAt != nil {
+		f.UpdatedAt = *d.SubmittedAt
+		if r.Comment != "" {
+			c := r.Comment
+			f.Comment = &c
+		}
+	}
+	return f
 }
 
 // ── DTOs ─────────────────────────────────────────────────────────────────────

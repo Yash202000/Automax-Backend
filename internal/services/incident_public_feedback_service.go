@@ -24,6 +24,8 @@ type IncidentPublicFeedbackService interface {
 	Submit(ctx context.Context, incidentID uuid.UUID, feedbackID uuid.UUID, req *models.IncidentPublicFeedbackSubmitRequest) (*models.IncidentPublicFeedbackResponse, error)
 	List(ctx context.Context) ([]models.IncidentPublicFeedbackResponse, error)
 	ListByIncident(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentPublicFeedbackResponse, error)
+	// SetConfigService injects the configs store (CFG-01), post-construction like UserService.
+	SetConfigService(c ConfigService)
 }
 
 type incidentPublicFeedbackService struct {
@@ -34,6 +36,19 @@ type incidentPublicFeedbackService struct {
 	workflowRepo           repository.WorkflowRepository
 	classificationRepo     repository.ClassificationRepository
 	whatsappSessionCleanup *FinalCloseWhatsAppFeedbackSessionService
+	configService          ConfigService // optional; nil = legacy behaviour (always create complaint)
+}
+
+// SetConfigService wires the configs store used to read CFG-01.
+func (s *incidentPublicFeedbackService) SetConfigService(c ConfigService) { s.configService = c }
+
+// autoComplaintEnabled reports CFG-01. Defaults to true (existing behaviour) when the
+// config is missing or unreadable, so a config problem never silently disables complaints.
+func (s *incidentPublicFeedbackService) autoComplaintEnabled() bool {
+	if s.configService == nil {
+		return true
+	}
+	return s.configService.GetBool(configKeyAutoComplaint, true)
 }
 
 func NewIncidentPublicFeedbackService(
@@ -212,7 +227,7 @@ func (s *incidentPublicFeedbackService) Submit(ctx context.Context, incidentID u
 	resp := models.ToIncidentPublicFeedbackResponse(f)
 
 	// Not satisfied → create a complaint synchronously and include its number in the response.
-	if !req.Satisfied {
+	if !req.Satisfied && s.autoComplaintEnabled() {
 		complaintNumber, complaintID, complaintErr := s.createComplaint(ctx, f)
 		if complaintErr != nil {
 			log.Printf("[IncidentPublicFeedback] complaint creation failed for feedback %s: %v", f.ID, complaintErr)
