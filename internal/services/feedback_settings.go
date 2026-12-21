@@ -20,6 +20,10 @@ const (
 	configKeyMaxTriggers = "feedback.max_triggers"
 	// Master switch: when false no feedback request is sent (bool, default true).
 	configKeyRequestsEnabled = "feedback.requests_enabled"
+	// Workflow state codes that allow a complaint; empty = every status. Read by the complaint validation.
+	configKeyComplaintStatuses = "feedback.complaint_eligible_statuses"
+	// How many times an IVR caller may enter the incident number (int 1..5, default 3).
+	configKeyIVRAttempts = "feedback.ivr_incident_attempts"
 )
 
 const (
@@ -46,6 +50,8 @@ func FeedbackConfigDefaults(env string) []models.Config {
 		mk("automation_actions", "[]", "json",
 			"Ordered feedback actions (channel, template_code, is_fallback, delay_minutes). Fallback actions are sent after their wait when there is no reply."),
 		mk("max_triggers", "3", "number", "Maximum number of feedback sends per request (1-10, 0 = no limit)."),
+		mk("complaint_eligible_statuses", "[]", "json", "Incident status codes that allow a complaint. Empty = all statuses."),
+		mk("ivr_incident_attempts", "3", "number", "How many times an IVR caller may enter the incident number (1-5)."),
 	}
 }
 
@@ -68,6 +74,16 @@ func validateFeedbackConfig(module, name string, value datatypes.JSON) error {
 	case "max_triggers":
 		var v int
 		if json.Unmarshal(value, &v) != nil || v < 0 || v > maxFeedbackTriggers {
+			return models.ErrConfigValueInvalid
+		}
+	case "ivr_incident_attempts":
+		var v int
+		if json.Unmarshal(value, &v) != nil || v < 1 || v > 5 {
+			return models.ErrConfigValueInvalid
+		}
+	case "complaint_eligible_statuses":
+		var v []string
+		if json.Unmarshal(value, &v) != nil {
 			return models.ErrConfigValueInvalid
 		}
 	case "automation_actions":

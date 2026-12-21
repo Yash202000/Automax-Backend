@@ -1032,6 +1032,13 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		db.Model(&adminRole).Association("Permissions").Append(escalationLogPerms)
 	}
 
+	// Ensure the admin role has the Configs permissions (Admin > Feedback settings) on existing databases.
+	var configPerms []models.Permission
+	db.Where("module = ?", "configs").Find(&configPerms)
+	if len(configPerms) > 0 {
+		db.Model(&adminRole).Association("Permissions").Append(configPerms)
+	}
+
 	// Remove department-scoping permissions from admin role on existing databases.
 	// These are restrictive and should never be on the Administrator role.
 	var deptScopePerms []models.Permission

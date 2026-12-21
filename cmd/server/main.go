@@ -1041,7 +1041,8 @@ func main() {
 
 	integrationScripts := admin.Group("/integration-scripts")
 	integrationScripts.Post("/", authMiddleware.RequirePermission("admin:integration"), integrationHandler.CreateScript)
-	integrationScripts.Get("/", authMiddleware.RequirePermission("admin:integration"), integrationHandler.ListScripts)
+	// The Feedback settings page also lists scripts (WhatsApp channel), so config editors may read the list.
+	integrationScripts.Get("/", authMiddleware.RequirePermission("admin:integration", "configs:update"), integrationHandler.ListScripts)
 	integrationScripts.Get("/:id", authMiddleware.RequirePermission("admin:integration"), integrationHandler.GetScript)
 	integrationScripts.Put("/:id", authMiddleware.RequirePermission("admin:integration"), integrationHandler.UpdateScript)
 	integrationScripts.Delete("/:id", authMiddleware.RequirePermission("admin:integration"), integrationHandler.DeleteScript)
