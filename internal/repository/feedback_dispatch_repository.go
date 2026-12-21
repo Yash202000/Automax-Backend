@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/automax/backend/internal/models"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -13,6 +14,8 @@ type FeedbackDispatchRepository interface {
 	// FindDue returns pending rows whose scheduled time has passed.
 	FindDue(ctx context.Context) ([]models.FeedbackDispatch, error)
 	Update(ctx context.Context, row *models.FeedbackDispatch) error
+	// CountAttempts returns how many sends (sent or failed) this feedback request already had.
+	CountAttempts(ctx context.Context, feedbackID uuid.UUID) (int64, error)
 }
 
 type feedbackDispatchRepository struct{ db *gorm.DB }
@@ -38,4 +41,12 @@ func (r *feedbackDispatchRepository) FindDue(ctx context.Context) ([]models.Feed
 
 func (r *feedbackDispatchRepository) Update(ctx context.Context, row *models.FeedbackDispatch) error {
 	return r.db.WithContext(ctx).Save(row).Error
+}
+
+func (r *feedbackDispatchRepository) CountAttempts(ctx context.Context, feedbackID uuid.UUID) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&models.FeedbackDispatch{}).
+		Where("feedback_id = ? AND status IN ?", feedbackID, []string{models.FeedbackDispatchSent, models.FeedbackDispatchFailed}).
+		Count(&n).Error
+	return n, err
 }

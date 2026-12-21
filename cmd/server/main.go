@@ -188,7 +188,7 @@ func main() {
 	}
 	configService.StartCacheRefresh(context.Background(), time.Minute)
 
-	// CFG-01/02/03 defaults (feedback module). Existing rows are never touched.
+	// Feedback settings defaults (module "feedback"). Existing rows are never touched.
 	if err := configRepo.CreateIfMissing(context.Background(), services.FeedbackConfigDefaults(configService.Environment())); err != nil {
 		log.Printf("seed feedback config failed: %v", err)
 	} else if err := configService.LoadCache(context.Background()); err != nil {

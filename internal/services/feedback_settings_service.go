@@ -15,7 +15,6 @@ type FeedbackAction struct {
 	IntegrationScriptID string   `json:"integration_script_id,omitempty"`
 	FieldMappings       string   `json:"field_mappings,omitempty"`     // optional JSON
 	ClassificationIDs   []string `json:"classification_ids,omitempty"` // empty = all classifications
-	IsAsync             bool     `json:"is_async"`
 	IsActive            bool     `json:"is_active"`
 }
 

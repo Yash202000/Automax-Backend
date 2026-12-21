@@ -35,9 +35,11 @@ type FeedbackDispatcher interface {
 
 // FeedbackDispatchService sends feedback requests exactly as configured in Admin > Feedback.
 //
-//	Schedule:   one row per configured action (capped by max attempts). Actions without a wait go
-//	            out now; fallback actions go out after their wait in minutes.
-//	ProcessDue: sends every due row, unless the citizen has already replied. Run on each SLA tick.
+//	Schedule:   one row per configured action. Actions without a wait go out now; fallback
+//	            actions go out after their wait in minutes.
+//	ProcessDue: sends every due row. Right before each send it re-reads the settings: requests
+//	            must be on, the citizen must not have replied, and the attempt limit must not be
+//	            reached. Every outcome, with its attempt number, is saved in the row's log.
 type FeedbackDispatchService struct {
 	settings     *FeedbackSettingsService
 	repo         repository.FeedbackDispatchRepository
@@ -68,10 +70,7 @@ func (s *FeedbackDispatchService) Schedule(ctx context.Context, incident *models
 	now := time.Now()
 	var rows []models.FeedbackDispatch
 	for _, a := range cfg.AutomationActions {
-		if cfg.MaxTriggers > 0 && len(rows) >= cfg.MaxTriggers {
-			break
-		}
-		if a.Channel == EvalChannelWhatsApp && !classificationAllowed(incident, a.ClassificationIDs) {
+		if a.Channel == EvalChannelWhatsApp && (!a.IsActive || !classificationAllowed(incident, a.ClassificationIDs)) {
 			continue
 		}
 		due := now
@@ -114,6 +113,11 @@ func (s *FeedbackDispatchService) process(ctx context.Context, d *models.Feedbac
 }
 
 func (s *FeedbackDispatchService) send(ctx context.Context, d *models.FeedbackDispatch) (status, msg string) {
+	// Settings are read live, so a change in Admin > Feedback applies to sends still waiting.
+	cfg := s.settings.Get()
+	if !cfg.RequestsEnabled {
+		return models.FeedbackDispatchSkipped, "feedback requests are turned off in settings"
+	}
 	// Stop as soon as the citizen has replied on any channel.
 	if fb, err := s.feedbacks.FindByID(ctx, d.FeedbackID); err == nil && fb.SubmittedAt != nil {
 		return models.FeedbackDispatchSkipped, "citizen already replied"
@@ -125,25 +129,35 @@ func (s *FeedbackDispatchService) send(ctx context.Context, d *models.FeedbackDi
 	if err != nil {
 		return models.FeedbackDispatchFailed, fmt.Sprintf("load incident: %v", err)
 	}
-	// Complaint creation is read live from the configs store; recorded so the send is traceable.
-	complaint := "disabled"
-	if s.settings.Get().AutoComplaint {
-		complaint = "enabled"
+	// Attempts: every sent or failed send counts. A limit of 0 means unlimited.
+	done, _ := s.repo.CountAttempts(ctx, d.FeedbackID)
+	attempt := fmt.Sprintf("attempt %d", done+1)
+	if cfg.MaxTriggers > 0 {
+		if int(done) >= cfg.MaxTriggers {
+			return models.FeedbackDispatchSkipped, fmt.Sprintf("attempt limit reached (%d of %d used)", done, cfg.MaxTriggers)
+		}
+		attempt = fmt.Sprintf("attempt %d of %d", done+1, cfg.MaxTriggers)
 	}
+	// Complaint creation on Not Satisfied is read live from the configs store and noted in the log.
+	complaint := "complaint creation off"
+	if cfg.AutoComplaint {
+		complaint = "complaint creation on"
+	}
+	note := " — " + attempt + ", " + complaint
 
 	if d.Channel == EvalChannelWhatsApp {
 		id, err := uuid.Parse(d.IntegrationScriptID)
 		if err != nil {
-			return models.FeedbackDispatchFailed, "no integration script configured"
+			return models.FeedbackDispatchFailed, "no integration script configured" + note
 		}
 		script, err := s.scripts.FindScriptByID(ctx, id)
 		if err != nil || !script.IsActive {
 			return models.FeedbackDispatchSkipped, "integration script missing or inactive"
 		}
 		if res := s.executor.RunScriptForTest(ctx, script, incident, d.FieldMappings); res == nil || res.Status != "success" {
-			return models.FeedbackDispatchFailed, "integration script did not succeed"
+			return models.FeedbackDispatchFailed, "WhatsApp trigger failed" + note
 		}
-		return models.FeedbackDispatchSent, "WhatsApp trigger sent (complaint creation " + complaint + ")"
+		return models.FeedbackDispatchSent, "WhatsApp trigger sent" + note
 	}
 
 	to := incident.ReporterPhone
@@ -174,9 +188,9 @@ func (s *FeedbackDispatchService) send(ctx context.Context, d *models.FeedbackDi
 		_ = s.notification.SetIncidentIDOnLogs(ctx, []uuid.UUID{res.SentLog.ID}, incident.ID)
 	}
 	if err != nil {
-		return models.FeedbackDispatchFailed, fmt.Sprintf("send failed: %v", err)
+		return models.FeedbackDispatchFailed, fmt.Sprintf("send failed: %v", err) + note
 	}
-	return models.FeedbackDispatchSent, d.Channel + " sent to " + pkgutils.MaskContact(to) + " (complaint creation " + complaint + ")"
+	return models.FeedbackDispatchSent, d.Channel + " sent to " + pkgutils.MaskContact(to) + note
 }
 
 // classificationAllowed: an empty filter allows all; otherwise the incident's classification (or
