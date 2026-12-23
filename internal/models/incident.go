@@ -34,6 +34,9 @@ type Incident struct {
 	ConvertedRequestID *uuid.UUID `gorm:"type:uuid;index" json:"converted_request_id"`
 	ConvertedRequest   *Incident  `gorm:"foreignKey:ConvertedRequestID" json:"converted_request,omitempty"`
 
+	// Latest complaint raised against this incident (populated on detail fetch only, not a DB column)
+	LatestComplaint *LinkedComplaint `gorm:"-" json:"-"`
+
 	// For bulk conversions: stores multiple source incident IDs (JSON array)
 	SourceIncidentIDs []string `gorm:"type:json;serializer:json" json:"source_incident_ids,omitempty"`
 
@@ -976,6 +979,7 @@ type IncidentResponse struct {
 	SourceIncident        *IncidentResponse       `json:"source_incident,omitempty"`
 	ConvertedRequestID    *uuid.UUID              `json:"converted_request_id,omitempty"`
 	ConvertedRequest      *IncidentResponse       `json:"converted_request,omitempty"`
+	LatestComplaint       *LinkedComplaint        `json:"complaint,omitempty"`
 	Classification        *ClassificationResponse `json:"classification,omitempty"`
 	Workflow              *WorkflowResponse       `json:"workflow,omitempty"`
 	CurrentState          *WorkflowStateResponse  `json:"current_state,omitempty"`
@@ -1232,6 +1236,8 @@ func ToIncidentResponse(i *Incident) IncidentResponse {
 		sourceResp := ToIncidentResponse(i.SourceIncident)
 		resp.SourceIncident = &sourceResp
 	}
+
+	resp.LatestComplaint = i.LatestComplaint
 
 	if i.ConvertedRequest != nil {
 		convertedResp := ToIncidentResponse(i.ConvertedRequest)
@@ -1681,4 +1687,15 @@ type IncidentRevisionChange struct {
 	FieldLabel string  `json:"field_label"`
 	OldValue   *string `json:"old_value"`
 	NewValue   *string `json:"new_value"`
+}
+
+// LinkedComplaint is a minimal view of a complaint raised against an incident.
+type LinkedComplaint struct {
+	ID             uuid.UUID `json:"id"`
+	IncidentNumber string    `json:"incident_number"`
+	Title          string    `json:"title"`
+	StateName      string    `json:"state_name"`
+	StateNameAr    string    `json:"state_name_ar"`
+	IsOpen         bool      `json:"is_open"` // true => a new complaint cannot be raised yet
+	CreatedAt      time.Time `json:"created_at"`
 }

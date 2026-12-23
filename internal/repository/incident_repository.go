@@ -207,6 +207,24 @@ func (r *incidentRepository) FindByIDWithRelations(ctx context.Context, id uuid.
 	if err != nil {
 		return nil, err
 	}
+	// Latest complaint raised against this incident (complaint.source_incident_id = incident.id)
+	var lc models.LinkedComplaint
+	res := r.db.WithContext(ctx).
+		Table("incidents").
+		Select(`incidents.id, incidents.incident_number, incidents.title, incidents.created_at,
+			COALESCE(workflow_states.name, '') AS state_name,
+			COALESCE(workflow_states.name_ar, '') AS state_name_ar,
+			COALESCE(workflow_states.code, '') <> 'closed' AS is_open`).
+		Joins("LEFT JOIN workflow_states ON workflow_states.id = incidents.current_state_id").
+		Where("incidents.source_incident_id = ?", id).
+		Where("incidents.record_type = ?", "complaint").
+		Where("incidents.deleted_at IS NULL").
+		Order("incidents.created_at DESC").
+		Limit(1).
+		Scan(&lc)
+	if res.Error == nil && res.RowsAffected > 0 {
+		incident.LatestComplaint = &lc
+	}
 	return &incident, nil
 }
 
