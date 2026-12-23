@@ -181,6 +181,8 @@ func (r *callLogRepository) ListSummary(ctx context.Context, filter *models.Call
 	// Cintrix PBX rows are NOT special-cased here: the webhook stores the
 	// resolved agent's extension/phone as a participant, so they match this
 	// subquery for their real agent like any other call.
+	query = applyCallSearchFilters(query, filter)
+
 	if filter.ParticipantID != nil {
 		query = query.Where(
 			`id IN (
@@ -201,9 +203,10 @@ func (r *callLogRepository) ListSummary(ctx context.Context, filter *models.Call
 	offset := (filter.Page - 1) * filter.Limit
 	err := query.
 		Select("id, call_uuid, call_type, start_at, end_at, status, meta, created_at").
-		Preload("Participants").
+		// ctid order: From/To and their filters pick participants by it.
+		Preload("Participants", func(db *gorm.DB) *gorm.DB { return db.Order("ctid") }).
 		Preload("Attachments").
-		Order("created_at DESC").
+		Order(callSearchOrder(filter)).
 		Offset(offset).
 		Limit(filter.Limit).
 		Find(&callLogs).Error
@@ -329,4 +332,67 @@ func (r *callLogRepository) FindAttachmentByID(ctx context.Context, id uuid.UUID
 		return nil, err
 	}
 	return &attachment, nil
+}
+
+// applyCallSearchFilters adds the call search filters that are set.
+func applyCallSearchFilters(query *gorm.DB, filter *models.CallLogFilter) *gorm.DB {
+	if filter.From != nil {
+		query = query.Where("created_at >= ?", *filter.From)
+	}
+	if filter.To != nil {
+		query = query.Where("created_at <= ?", *filter.To)
+	}
+	if filter.CallerNumber != "" {
+		query = query.Where(shownNumberMatches(fromPartySQL), "%"+filter.CallerNumber+"%")
+	}
+	if filter.DialedNumber != "" {
+		query = query.Where(shownNumberMatches(toPartySQL), "%"+filter.DialedNumber+"%")
+	}
+	if len(filter.AgentIDs) > 0 {
+		// Same user match as the ParticipantID scope.
+		query = query.Where(`call_logs.id IN (
+			SELECT cp.call_log_id FROM call_participants cp
+			JOIN users u ON cp.phone_number = u.phone OR cp.phone_number IN (
+				SELECT ea.extension FROM extension_assignments ea WHERE ea.user_id = u.id
+			)
+			WHERE u.id IN ?
+		)`, filter.AgentIDs)
+	}
+	return query
+}
+
+// The numbers the list shows as From and To: the last initiator and the first
+// other participant, in the ctid order ListSummary preloads participants in.
+const (
+	fromPartySQL = `(SELECT cp.phone_number FROM call_participants cp
+		WHERE cp.call_log_id = call_logs.id AND cp.role = 'initiator' ORDER BY cp.ctid DESC LIMIT 1)`
+	toPartySQL = `(SELECT cp.phone_number FROM call_participants cp
+		WHERE cp.call_log_id = call_logs.id AND cp.role <> 'initiator' ORDER BY cp.ctid LIMIT 1)`
+)
+
+// shownNumberMatches matches the number shown for a party: the current
+// extension of the user it belongs to, or the raw number if it is no user's.
+func shownNumberMatches(partySQL string) string {
+	return `EXISTS (SELECT 1 FROM (SELECT ` + partySQL + ` AS num) p
+		LEFT JOIN users u ON u.deleted_at IS NULL AND (u.phone = p.num
+			OR u.id IN (SELECT user_id FROM extension_assignments WHERE extension = p.num))
+		LEFT JOIN extension_assignments ea ON ea.user_id = u.id
+		WHERE COALESCE(ea.extension, CASE WHEN u.id IS NULL THEN p.num END) ILIKE ?)`
+}
+
+// callSearchOrder returns the ORDER BY, created_at DESC by default. Ties are
+// broken by created_at and id so pages don't repeat or skip rows.
+func callSearchOrder(filter *models.CallLogFilter) string {
+	dir := "DESC"
+	if filter.SortDir == "asc" {
+		dir = "ASC"
+	}
+	switch filter.SortBy {
+	case "created_at":
+		return "created_at " + dir + ", id " + dir
+	case "duration":
+		return "(end_at - start_at) " + dir + " NULLS LAST, created_at DESC, id DESC"
+	default:
+		return "created_at DESC"
+	}
 }

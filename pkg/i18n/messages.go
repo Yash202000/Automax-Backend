@@ -1237,4 +1237,10 @@ var messages = map[string][2]string{
 	"config_attachment_exists":          {"Attachments already exist for this module and name; use PUT to replace them or DELETE to remove one", "توجد مرفقات بالفعل لهذه الوحدة والاسم؛ استخدم PUT للاستبدال أو DELETE للحذف"},
 	"config_attachments_managed":        {"Attachment configs can only be changed through the attachment endpoints", "لا يمكن تغيير إعدادات المرفقات إلا من خلال واجهات المرفقات"},
 	"config_attachment_module_reserved": {"This module name is reserved (system, attachment, attachments); choose another", "اسم الوحدة هذا محجوز (system, attachment, attachments)، اختر اسمًا آخر"},
+
+	// ── Call search ───────────────────────────────────────────────────────────
+	"call_search_invalid_datetime":  {"Invalid date/time format", "صيغة التاريخ/الوقت غير صالحة"},
+	"call_search_end_before_start":  {"The end date cannot be before the start date", "لا يمكن أن يكون تاريخ النهاية قبل تاريخ البداية"},
+	"call_search_invalid_agent_ids": {"Invalid agent selection", "اختيار الموظفين غير صالح"},
+	"call_search_invalid_number":    {"Phone numbers can contain digits only", "يجب أن يحتوي رقم الهاتف على أرقام فقط"},
 }
