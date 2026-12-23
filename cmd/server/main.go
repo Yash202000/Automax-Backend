@@ -252,6 +252,15 @@ func main() {
 	integrationExecutor := services.NewIntegrationExecutor(integrationRepo, integrationService)
 	incidentService.SetIntegrationExecutor(integrationExecutor)
 
+	// Satisfaction evaluation cycle
+	integrationService.SetWorkflowRepository(workflowRepo)
+	satisfactionService := services.NewSatisfactionService(repository.NewSatisfactionRepository(db), incidentRepo, integrationExecutor, incidentService, configService, cfg.Satisfaction)
+	// Not fatal: without the config the env defaults apply.
+	if err := services.SeedSatisfactionConfig(context.Background(), configService, cfg.Satisfaction); err != nil {
+		log.Printf("Warning: %v", err)
+	}
+	incidentService.SetSatisfactionService(satisfactionService)
+
 	// Initialize and start SLA Monitor.
 	// Interval is controlled by SLA_MONITOR_INTERVAL_MINUTES (default 5).
 	slaIntervalMinutes := 5
@@ -268,6 +277,18 @@ func main() {
 	ctx := context.Background()
 	slaMonitor.Start(ctx)
 	defer slaMonitor.Stop()
+
+	// Evaluation timers and resends. Interval is controlled by
+	// SATISFACTION_MONITOR_INTERVAL_MINUTES (default 1).
+	satisfactionIntervalMinutes := 1
+	if v := os.Getenv("SATISFACTION_MONITOR_INTERVAL_MINUTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			satisfactionIntervalMinutes = n
+		} else {
+			log.Printf("Warning: invalid SATISFACTION_MONITOR_INTERVAL_MINUTES=%q, using default %d min", v, satisfactionIntervalMinutes)
+		}
+	}
+	services.StartSatisfactionMonitor(ctx, satisfactionService, time.Duration(satisfactionIntervalMinutes)*time.Minute)
 
 	// Error Log alerts: Critical errors notify admins in-app; repeats inside the window are grouped.
 	errorLogAlertWindowMinutes := 10
@@ -372,6 +393,7 @@ func main() {
 	nasaqClient := services.NewNasaqClient(cfg.Nasaq)
 	nasaqVerificationHandler := handlers.NewNasaqVerificationHandler(incidentRepo, nasaqVerificationRepo, nasaqClient)
 	incidentFeedbackHandler := handlers.NewIncidentFeedbackHandler(incidentRepo, publicFeedbackRepo)
+	incidentFeedbackHandler.SetSatisfactionService(satisfactionService)
 	publicFeedbackHandler := handlers.NewIncidentPublicFeedbackHandler(publicFeedbackService, actionLogService)
 	aiQualityFeedbackHandler := handlers.NewAIQualityFeedbackHandler(aiQualityFeedbackRepo)
 	fcmHandler := handlers.NewFCMHandler(fcmService)

@@ -2256,7 +2256,7 @@ func (r *reportRepository) fetchFeedbackData(
 		LEFT JOIN users u ON u.id = f.created_by_id
 		LEFT JOIN incident_transition_histories tr ON tr.id = f.transition_history_id
 		LEFT JOIN workflow_states tws ON tws.id = tr.to_state_id
-		WHERE f.incident_id::text IN (?)
+		WHERE f.incident_id::text IN (?) AND f.record_type = 'incident'
 		ORDER BY f.incident_id, f.created_at ASC`
 
 	rows, err := r.db.WithContext(ctx).Raw(query, incidentIDs).Rows()
@@ -4225,7 +4225,7 @@ func (r *reportRepository) ExecuteDepartmentPerformanceQuery(ctx context.Context
 			Joins("LEFT JOIN departments ON departments.id = incidents.department_id").
 			Joins("LEFT JOIN workflow_states ws ON ws.id = incidents.current_state_id").
 			// One row per rated incident, so the satisfaction columns don't need per-row subqueries.
-			Joins("LEFT JOIN (SELECT incident_id, MAX(rating) AS max_rating FROM incident_feedbacks GROUP BY incident_id) fb ON fb.incident_id = incidents.id").
+			Joins("LEFT JOIN (SELECT incident_id, MAX(rating) AS max_rating FROM incident_feedbacks WHERE record_type = 'incident' GROUP BY incident_id) fb ON fb.incident_id = incidents.id").
 			Where("incidents.deleted_at IS NULL")
 		return r.applyFilters(ctx, scopePerformanceRecords(q, filters), filters)
 	}

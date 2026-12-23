@@ -33,6 +33,11 @@ type IntegrationExecutor interface {
 	RunTransitionTriggers(ctx context.Context, incident *models.Incident, transitionID uuid.UUID, transitionName string)
 	// RunScriptForTest executes a script once against a real incident for dry-run/testing.
 	RunScriptForTest(ctx context.Context, script *models.IntegrationScript, incident *models.Incident, fieldMappings string) *models.IntegrationExecutionLog
+	// SatisfactionTrigger returns the transition's satisfaction-enabled trigger that applies to
+	// the incident, or nil.
+	SatisfactionTrigger(ctx context.Context, incident *models.Incident, transitionID uuid.UUID) (*models.WorkflowTransitionTrigger, error)
+	// SendEvaluation runs a satisfaction trigger's script and reports whether the message was accepted.
+	SendEvaluation(ctx context.Context, incident *models.Incident, trigger *models.WorkflowTransitionTrigger, transitionName string, timeout time.Duration) (*models.IntegrationExecutionLog, bool)
 	// HasActiveTransitionTriggers returns true if the given transition has at least one active integration trigger.
 	HasActiveTransitionTriggers(ctx context.Context, transitionID uuid.UUID) (bool, error)
 }
@@ -84,7 +89,8 @@ func (e *integrationExecutor) RunTransitionTriggers(ctx context.Context, inciden
 		return
 	}
 	for _, trigger := range triggers {
-		if trigger.IntegrationScript == nil || !trigger.IntegrationScript.IsActive {
+		// Satisfaction triggers are sent by the SatisfactionService, which tracks the reply.
+		if trigger.SatisfactionEnabled || trigger.IntegrationScript == nil || !trigger.IntegrationScript.IsActive {
 			continue
 		}
 		if !e.classificationMatches(incident, trigger.Classifications) {
@@ -108,7 +114,36 @@ func (e *integrationExecutor) HasActiveTransitionTriggers(ctx context.Context, t
 	if err != nil {
 		return false, err
 	}
-	return len(triggers) > 0, nil
+	for _, trigger := range triggers {
+		if !trigger.SatisfactionEnabled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *integrationExecutor) SatisfactionTrigger(ctx context.Context, incident *models.Incident, transitionID uuid.UUID) (*models.WorkflowTransitionTrigger, error) {
+	triggers, err := e.integrationRepo.ListActiveTransitionTriggers(ctx, transitionID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range triggers {
+		t := &triggers[i]
+		if t.SatisfactionEnabled && t.IntegrationScript != nil && t.IntegrationScript.IsActive &&
+			e.classificationMatches(incident, t.Classifications) {
+			return t, nil
+		}
+	}
+	return nil, nil
+}
+
+func (e *integrationExecutor) SendEvaluation(ctx context.Context, incident *models.Incident, trigger *models.WorkflowTransitionTrigger, transitionName string, timeout time.Duration) (*models.IntegrationExecutionLog, bool) {
+	quick := *e
+	quick.httpClient = &http.Client{Timeout: timeout}
+	// WithoutCancel: the outcome must be logged even if the caller disconnects.
+	entry := quick.execute(context.WithoutCancel(ctx), incident, trigger.IntegrationScript, trigger.FieldMappings,
+		"transition", trigger.WorkflowTransitionID, transitionName)
+	return entry, entry.Status == "success" && entry.StatusCode < http.StatusBadRequest
 }
 
 // classificationMatches returns true if:
@@ -181,7 +216,7 @@ func (e *integrationExecutor) execute(
 	case "http_request":
 		requestPayload, responseBody, statusCode, execErr = e.executeHTTP(ctx, script, incidentCtx, vars)
 	case "javascript":
-		requestPayload, responseBody, execErr = e.executeJS(script, incident, incidentCtx, vars)
+		requestPayload, responseBody, statusCode, execErr = e.executeJS(script, incident, incidentCtx, vars)
 	default:
 		execErr = fmt.Errorf("unknown script_type: %s", script.ScriptType)
 	}
@@ -469,16 +504,16 @@ func (e *integrationExecutor) executeJS(
 	incident *models.Incident,
 	incidentCtx map[string]interface{},
 	vars map[string]string,
-) (requestPayload, responseBody string, err error) {
+) (requestPayload, responseBody string, statusCode int, err error) {
 	vm := goja.New()
 
 	// Inject incident context
 	if err = vm.Set("incident", incidentCtx); err != nil {
-		return "", "", fmt.Errorf("failed to set incident context: %w", err)
+		return "", "", 0, fmt.Errorf("failed to set incident context: %w", err)
 	}
 	// Inject vars (read-only map)
 	if err = vm.Set("vars", vars); err != nil {
-		return "", "", fmt.Errorf("failed to set vars: %w", err)
+		return "", "", 0, fmt.Errorf("failed to set vars: %w", err)
 	}
 
 	// Inject log helper
@@ -493,6 +528,7 @@ func (e *integrationExecutor) executeJS(
 
 	// Capture outbound HTTP calls made by the script
 	var capturedPayload, capturedResponse string
+	var capturedStatus int // of the last request the script sent
 	httpObj := vm.NewObject()
 	makeHTTPCall := func(method, targetURL string, body interface{}, headers map[string]interface{}) (map[string]interface{}, error) {
 		var bodyBytes []byte
@@ -519,6 +555,7 @@ func (e *integrationExecutor) executeJS(
 		defer resp.Body.Close()
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		capturedResponse = string(respBytes)
+		capturedStatus = resp.StatusCode
 
 		var respJSON interface{}
 		json.Unmarshal(respBytes, &respJSON)
@@ -595,6 +632,7 @@ func (e *integrationExecutor) executeJS(
 		defer resp.Body.Close()
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		capturedResponse = string(respBytes)
+		capturedStatus = resp.StatusCode
 		var respJSON interface{}
 		json.Unmarshal(respBytes, &respJSON)
 		return map[string]interface{}{
@@ -642,9 +680,9 @@ func (e *integrationExecutor) executeJS(
 
 	_, execErr := vm.RunString(script.ScriptContent)
 	if execErr != nil {
-		return capturedPayload, capturedResponse, fmt.Errorf("JS execution error: %w", execErr)
+		return capturedPayload, capturedResponse, capturedStatus, fmt.Errorf("JS execution error: %w", execErr)
 	}
-	return capturedPayload, capturedResponse, nil
+	return capturedPayload, capturedResponse, capturedStatus, nil
 }
 
 // applyAuth injects authentication headers into an outbound HTTP request.
