@@ -165,6 +165,8 @@ type Incident struct {
 	CreatedByName   string `gorm:"size:255" json:"created_by_name"`
 	CreatedByMobile string `gorm:"size:50" json:"created_by_mobile"`
 	EvaluationCount int    `gorm:"default:0" json:"evaluation_count"`
+	// SatisfactionFlag is the citizen's evaluation result; empty when never evaluated.
+	SatisfactionFlag string `gorm:"size:20" json:"satisfaction_flag"`
 
 	// Custom Fields (JSON)
 	CustomFields string         `gorm:"type:text" json:"custom_fields"`
@@ -287,7 +289,29 @@ type IncidentFeedback struct {
 	// Link to transition if feedback was part of a transition
 	TransitionHistoryID *uuid.UUID `gorm:"type:uuid" json:"transition_history_id"`
 
+	// RecordType distinguishes staff/transition feedback ("incident", the default)
+	// from two-phase public signed-link feedback ("public").
+	RecordType string `gorm:"size:20;index;default:'incident'" json:"-"`
+	// Data holds public-feedback-only fields (see IncidentFeedbackData).
+	Data *IncidentFeedbackData `gorm:"type:json;serializer:json" json:"-"`
+
 	CreatedAt time.Time `json:"created_at"`
+}
+
+const (
+	FeedbackRecordIncident = "incident"
+	FeedbackRecordPublic   = "public"
+)
+
+// IncidentFeedbackData is the JSON payload stored in incident_feedbacks.data for public feedback.
+type IncidentFeedbackData struct {
+	MobileNo    string     `json:"mobile_no,omitempty"`
+	Source      string     `json:"source,omitempty"`
+	Satisfied   *bool      `json:"satisfied,omitempty"`
+	SubmittedAt *time.Time `json:"submitted_at,omitempty"`
+	Meta        string     `json:"meta,omitempty"`
+	ReporterID  *uuid.UUID `json:"reporter_id,omitempty"`
+	ComplaintID *uuid.UUID `json:"complaint_id,omitempty"`
 }
 
 func (f *IncidentFeedback) BeforeCreate(tx *gorm.DB) error {
@@ -356,6 +380,7 @@ const (
 	RevisionActionStatusChanged     IncidentRevisionActionType = "status_changed"
 	RevisionActionCreated           IncidentRevisionActionType = "created"
 	RevisionActionIVRSmsSent        IncidentRevisionActionType = "ivr_sms_sent"
+	RevisionActionSatisfaction      IncidentRevisionActionType = "satisfaction"
 	RevisionActionIVRSmsSubmitted   IncidentRevisionActionType = "ivr_sms_submitted"
 )
 
@@ -573,6 +598,8 @@ type IncidentTransitionRequest struct {
 type IncidentFeedbackRequest struct {
 	Rating  int    `json:"rating" validate:"omitempty,min=0,max=5"`
 	Comment string `json:"comment"`
+	// Satisfied is the citizen\'s reply to an evaluation message; Comment is then the reason.
+	Satisfied *bool `json:"satisfied"`
 }
 
 type IncidentCommentRequest struct {
@@ -1031,6 +1058,7 @@ type IncidentResponse struct {
 	CreatedByName     string                      `json:"created_by_name,omitempty"`
 	CreatedByMobile   string                      `json:"created_by_mobile,omitempty"`
 	EvaluationCount   int                         `json:"evaluation_count,omitempty"`
+	SatisfactionFlag  string                      `json:"satisfaction_flag,omitempty"`
 	GisLocation       json.RawMessage             `json:"gis_location,omitempty"`
 	CustomFields      string                      `json:"custom_fields,omitempty"`
 	AvailableEEList   json.RawMessage             `json:"available_ee_list,omitempty"`
@@ -1208,6 +1236,7 @@ func ToIncidentResponse(i *Incident) IncidentResponse {
 		CreatedByName:         i.CreatedByName,
 		CreatedByMobile:       i.CreatedByMobile,
 		EvaluationCount:       i.EvaluationCount,
+		SatisfactionFlag:      i.SatisfactionFlag,
 		// TransitionHistory:     i.TransitionHistory, // Include transition history for stats on frontend
 		GisLocation:      json.RawMessage(i.GisLocation),
 		CustomFields:     i.CustomFields,

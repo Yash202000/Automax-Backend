@@ -167,6 +167,12 @@ type IncidentService interface {
 	// SetPublicFeedbackRepo wires in the feedback repo so IsFinalClose transitions can
 	// pre-create a feedback record and embed a direct GenerateFeedbackToken URL in the SMS.
 	SetPublicFeedbackRepo(repo repository.IncidentPublicFeedbackRepository)
+	// ExecuteSystemTransition moves an incident automatically, without a user's permission checks.
+	ExecuteSystemTransition(ctx context.Context, incidentID, transitionID, actorID uuid.UUID, comment string) error
+	CreateEvaluationComplaint(ctx context.Context, incidentID, actorID uuid.UUID) (number string, created bool, err error)
+
+	SetSatisfactionService(svc SatisfactionService)
+
 	// SetSmsFeedbackPendingRepo wires in the SMS feedback pending repo and delay hours.
 	// The SLA monitor will send the SMS only if no WhatsApp response is received within delayHours.
 	SetSmsFeedbackPendingRepo(repo repository.SmsFeedbackPendingRepository, delayHours int)
@@ -210,6 +216,7 @@ type incidentService struct {
 	smsFeedbackPendingRepo  repository.SmsFeedbackPendingRepository
 	smsFeedbackDelayMinutes int
 	ivrSmsLinkRepo          repository.IvrSmsLinkRepository
+	satisfactionService     SatisfactionService
 	rrCounters              map[string]int64
 	rrMu                    sync.Mutex
 	cfg                     *config.Config
@@ -297,6 +304,10 @@ func (s *incidentService) SetMOMRAStatusSyncService(svc MOMRAStatusSyncService) 
 // SetIntegrationExecutor wires the IntegrationExecutor into the incident service.
 func (s *incidentService) SetIntegrationExecutor(exec IntegrationExecutor) {
 	s.integrationExecutor = exec
+}
+
+func (s *incidentService) SetSatisfactionService(svc SatisfactionService) {
+	s.satisfactionService = svc
 }
 
 func (s *incidentService) SetActionExecutor(ae ActionExecutor) {
@@ -3880,6 +3891,19 @@ func (s *incidentService) momraTransitionAttachments(ctx context.Context, attach
 }
 
 func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid.UUID, req *models.IncidentTransitionRequest, userID uuid.UUID, userRoleIDs []uuid.UUID) (*models.IncidentResponse, error) {
+	return s.executeTransition(ctx, incidentID, req, userID, userRoleIDs, false)
+}
+
+func (s *incidentService) ExecuteSystemTransition(ctx context.Context, incidentID, transitionID, actorID uuid.UUID, comment string) error {
+	req := &models.IncidentTransitionRequest{TransitionID: transitionID.String(), Comment: comment}
+	_, err := s.executeTransition(ctx, incidentID, req, actorID, nil, true)
+	return err
+}
+
+// executeTransition performs a transition. A system transition has no user behind it: it skips
+// the role, assignee, requirement, version and user-selection checks, and userID is only the
+// user it is recorded against.
+func (s *incidentService) executeTransition(ctx context.Context, incidentID uuid.UUID, req *models.IncidentTransitionRequest, userID uuid.UUID, userRoleIDs []uuid.UUID, system bool) (*models.IncidentResponse, error) {
 	// Begin transaction
 	tx := s.db.Begin()
 	defer func() {
@@ -3923,6 +3947,9 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 	}
 
 	// Verify version still matches (double-check optimistic lock)
+	if system {
+		req.Version = incident.Version
+	}
 	if incident.Version != req.Version {
 		tx.Rollback()
 		return nil, fmt.Errorf("%s", i18n.T(ctx, "incident_conflict"))
@@ -3954,7 +3981,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 	}
 
 	// Check role authorization
-	if len(transition.AllowedRoles) > 0 {
+	if !system && len(transition.AllowedRoles) > 0 {
 		hasPermission := false
 		for _, allowedRole := range transition.AllowedRoles {
 			for _, userRoleID := range userRoleIDs {
@@ -3974,7 +4001,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 	}
 
 	// Check assignee requirement
-	if transition.RequireAssignee {
+	if !system && transition.RequireAssignee {
 		isAssignee := incident.AssigneeID != nil && *incident.AssigneeID == userID
 		if !isAssignee {
 			var count int64
@@ -3991,7 +4018,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 
 	// Validate requirements
 	for _, requirement := range transition.Requirements {
-		if requirement.IsMandatory == nil || !*requirement.IsMandatory {
+		if system || requirement.IsMandatory == nil || !*requirement.IsMandatory {
 			continue
 		}
 
@@ -4066,6 +4093,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 		ToStateID:      destStateID,
 		PerformedByID:  userID,
 		Comment:        strings.TrimSpace(req.Comment),
+		IsSystemAction: system,
 		TransitionedAt: time.Now(),
 	}
 
@@ -4215,7 +4243,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 		if len(matchedDepts) == 1 {
 			// Single match — auto-assign
 			updates["department_id"] = matchedDepts[0].ID
-		} else if len(matchedDepts) > 1 {
+		} else if len(matchedDepts) > 1 && !system {
 			// Multiple matches — user must have selected one
 			if req.DepartmentID == nil || *req.DepartmentID == "" {
 				tx.Rollback()
@@ -4281,7 +4309,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 		}
 		availableUsers, _ := s.userRepo.FindMatching(ctx, assignmentRoleIDs, classificationID, locationID, departmentID, nil)
 
-		if len(availableUsers) > 0 {
+		if len(availableUsers) > 0 && !system {
 			if len(req.UserIDs) == 0 {
 				tx.Rollback()
 				return nil, errors.New(i18n.T(ctx, "user_required_transition"))
@@ -4622,9 +4650,41 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 		})
 	}
 
+	// Send the evaluation message last, once everything else has passed: if the chatbot
+	// refuses it, the whole transition is rolled back.
+	var evaluation *models.IncidentSatisfactionAttempt
+	if s.satisfactionService != nil && !system {
+		evaluation, err = s.satisfactionService.SendForTransition(ctx, incidentID, transition, newState, userID)
+		if err != nil {
+			tx.Rollback()
+			if errors.Is(err, ErrChatbotNotAccepted) {
+				s.satisfactionService.RecordRefused(ctx, incidentID, userID)
+				return nil, chatbotNotAcceptedError(ctx)
+			}
+			return nil, err
+		}
+		if evaluation != nil {
+			if err := tx.Model(&models.Incident{}).Where("id = ?", incidentID).
+				Update("satisfaction_flag", models.SatisfactionPending).Error; err != nil {
+				tx.Rollback()
+				return nil, err
+			}
+		}
+	}
+
 	// Commit transaction first so all master incident changes are visible
 	if err := tx.Commit().Error; err != nil {
 		return nil, err
+	}
+
+	// Someone moved the incident while it was waiting for a reply: that evaluation is over.
+	if s.satisfactionService != nil && !system && evaluation == nil && destStateID != fromStateID {
+		if err := s.satisfactionService.CancelOpen(ctx, incidentID, "incident moved by a user", userID); err != nil {
+			log.Printf("[satisfaction] failed to cancel the open evaluation of incident %s: %v", incidentID, err)
+		}
+	}
+	if evaluation != nil {
+		s.satisfactionService.RecordSent(ctx, evaluation, incident.SatisfactionFlag)
 	}
 
 	// Fire integration triggers AFTER commit so the new state is visible.
@@ -4917,6 +4977,10 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 	}
 
 	// Broadcast state change to WebSocket subscribers
+	broadcastExclude := userID
+	if system {
+		broadcastExclude = uuid.Nil // nobody performed it, so everyone needs the update
+	}
 	if s.wsHub != nil {
 		s.wsHub.BroadcastToIncident(incidentID, "state_changed", map[string]interface{}{
 			"incident_id":   incidentID,
@@ -4925,7 +4989,7 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 			"transition_id": transitionID,
 			"comment":       req.Comment,
 			"performed_by":  userID,
-		}, userID)
+		}, broadcastExclude)
 	}
 
 	// Create rejection log asynchronously if this is a rejection transition.
@@ -4996,7 +5060,14 @@ func (s *incidentService) ExecuteTransition(ctx context.Context, incidentID uuid
 	// GenerateFeedbackToken with a real feedbackID, producing a direct submit URL in {{feedback_url}}.
 	// Also schedule the SMS fallback via SmsFeedbackPending — the SMS is NOT sent immediately;
 	// the SLA monitor will send it only if the WhatsApp chatbot receives no response within the delay window.
-	if transition.IsFinalClose && s.publicFeedbackRepo != nil {
+	// An incident that was already evaluated gets no second survey.
+	evaluated := false
+	if transition.IsFinalClose && s.satisfactionService != nil {
+		if evaluated, err = s.satisfactionService.HasSent(ctx, incidentID); err != nil {
+			log.Printf("[satisfaction] failed to check evaluations of incident %s: %v", incidentID, err)
+		}
+	}
+	if transition.IsFinalClose && !evaluated && s.publicFeedbackRepo != nil {
 		mobileNo := updated.ReporterPhone
 		if mobileNo == "" && updated.Reporter != nil {
 			mobileNo = updated.Reporter.Phone

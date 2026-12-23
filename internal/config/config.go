@@ -31,6 +31,7 @@ type Config struct {
 	Escalation                  EscalationConfig
 	ReadyToClose                ReadyToCloseConfig
 	SmsFeedback                 SmsFeedbackConfig
+	Satisfaction                SatisfactionConfig
 	Documenta                   DocumentaConfig
 	KpiDocumenta                DocumentaConfig
 	AIQuality                   AIQualityConfig
@@ -291,6 +292,16 @@ type EscalationConfig struct {
 type SmsFeedbackConfig struct {
 	// DelayMinutes is how long to wait before sending the SMS fallback. env: SMS_FEEDBACK_DELAY_MINUTES (default: 2880)
 	DelayMinutes int
+}
+
+// SatisfactionConfig limits how evaluation messages are sent. These values only seed the
+// "workflow.satisfaction_config" config; afterwards the config API is what counts.
+type SatisfactionConfig struct {
+	MaxSendFailures    int // env: SATISFACTION_MAX_SEND_FAILURES (default: 3)
+	RetryDelaySeconds  int // env: SATISFACTION_RETRY_DELAY_SECONDS (default: 60)
+	SendTimeoutSeconds int // env: SATISFACTION_SEND_TIMEOUT_SECONDS (default: 10)
+	// AutoComplaintCreation opens a complaint on a Not Satisfied reply.
+	AutoComplaintCreation bool // env: SATISFACTION_AUTO_COMPLAINT_CREATION (default: false)
 }
 
 type ReadyToCloseConfig struct {
@@ -677,6 +688,13 @@ func Load() *Config {
 		},
 		SmsFeedback: SmsFeedbackConfig{
 			DelayMinutes: getEnvAsInt("SMS_FEEDBACK_DELAY_MINUTES", 0),
+		},
+		Satisfaction: SatisfactionConfig{
+			MaxSendFailures:    getEnvAsInt("SATISFACTION_MAX_SEND_FAILURES", 3),
+			RetryDelaySeconds:  getEnvAsInt("SATISFACTION_RETRY_DELAY_SECONDS", 60),
+			SendTimeoutSeconds: getEnvAsInt("SATISFACTION_SEND_TIMEOUT_SECONDS", 10),
+
+			AutoComplaintCreation: getEnvAsBool("SATISFACTION_AUTO_COMPLAINT_CREATION", false),
 		},
 		Cintrix: CintrixConfig{
 			URL:           getEnv("CINTRIX_URL", ""),

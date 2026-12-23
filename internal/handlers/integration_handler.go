@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"strconv"
 
 	"github.com/automax/backend/internal/models"
@@ -223,6 +224,9 @@ func (h *IntegrationHandler) CreateTransitionTrigger(c *fiber.Ctx) error {
 	}
 	trigger, err := h.svc.CreateTransitionTrigger(c.UserContext(), transitionID, &req)
 	if err != nil {
+		if errors.Is(err, services.ErrInvalidSatisfactionSettings) {
+			return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+		}
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "failed_to_create_transition_trigger"))
 	}
 	return utils.SuccessResponse(c, fiber.StatusCreated, i18n.T(c.UserContext(), "transition_trigger_created"), trigger)
@@ -251,6 +255,9 @@ func (h *IntegrationHandler) UpdateTransitionTrigger(c *fiber.Ctx) error {
 	}
 	trigger, err := h.svc.UpdateTransitionTrigger(c.UserContext(), triggerID, &req)
 	if err != nil {
+		if errors.Is(err, services.ErrInvalidSatisfactionSettings) {
+			return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+		}
 		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "failed_to_update_transition_trigger"))
 	}
 	return utils.SuccessResponse(c, fiber.StatusOK, i18n.T(c.UserContext(), "transition_trigger_updated"), trigger)

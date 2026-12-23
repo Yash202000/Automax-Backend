@@ -2023,7 +2023,7 @@ func (r *incidentRepository) ListFeedback(ctx context.Context, incidentID uuid.U
 	var feedback []models.IncidentFeedback
 	err := r.db.WithContext(ctx).
 		Preload("CreatedBy").
-		Where("incident_id = ?", incidentID).
+		Where("incident_id = ? AND record_type = ?", incidentID, models.FeedbackRecordIncident).
 		Order("created_at DESC").
 		Find(&feedback).Error
 	return feedback, err
@@ -2034,6 +2034,7 @@ func (r *incidentRepository) ListAllFeedback(ctx context.Context) ([]models.Inci
 	err := r.db.WithContext(ctx).
 		Preload("CreatedBy").
 		Preload("Incident").
+		Where("record_type = ?", models.FeedbackRecordIncident).
 		Order("created_at DESC").
 		Find(&feedback).Error
 	return feedback, err
@@ -2053,6 +2054,7 @@ func (r *incidentRepository) GetFeedbackCounts(ctx context.Context, incidentIDs 
 		Model(&models.IncidentFeedback{}).
 		Select("incident_id, COUNT(*) AS count").
 		Where("incident_id IN ?", incidentIDs).
+		Where("record_type = ?", models.FeedbackRecordIncident).
 		Where("NULLIF(BTRIM(comment), '') IS NOT NULL").
 		Group("incident_id").
 		Scan(&rows).Error; err != nil {
@@ -2077,7 +2079,7 @@ func (r *incidentRepository) HasWhatsAppFeedback(ctx context.Context, incidentID
 	var count int64
 	err := r.db.WithContext(ctx).
 		Model(&models.IncidentFeedback{}).
-		Where("incident_id = ? AND transition_history_id IS NULL", incidentID).
+		Where("incident_id = ? AND transition_history_id IS NULL AND record_type = ?", incidentID, models.FeedbackRecordIncident).
 		Count(&count).Error
 	return count > 0, err
 }

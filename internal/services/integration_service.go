@@ -39,6 +39,8 @@ type IntegrationService interface {
 	ListTransitionTriggers(ctx context.Context, transitionID uuid.UUID) ([]models.WorkflowTransitionTrigger, error)
 	UpdateTransitionTrigger(ctx context.Context, id uuid.UUID, req *models.WorkflowTransitionTriggerRequest) (*models.WorkflowTransitionTrigger, error)
 	DeleteTransitionTrigger(ctx context.Context, id uuid.UUID) error
+	// SetWorkflowRepository wires in the lookup used to validate satisfaction states.
+	SetWorkflowRepository(repo repository.WorkflowRepository)
 
 	// Execution logs
 	ListLogsByScript(ctx context.Context, scriptID uuid.UUID, limit, offset int) ([]models.IntegrationExecutionLogResponse, int64, error)
@@ -63,6 +65,14 @@ type IntegrationService interface {
 type integrationService struct {
 	repo       repository.IntegrationRepository
 	secretsKey string // 64-char hex AES-256 key from INTEGRATION_SECRETS_KEY env var
+	workflowRepo repository.WorkflowRepository
+}
+
+// ErrInvalidSatisfactionSettings marks a trigger rejected for its satisfaction settings.
+var ErrInvalidSatisfactionSettings = errors.New("invalid satisfaction settings")
+
+func invalidSatisfaction(format string, args ...interface{}) error {
+	return fmt.Errorf("%w: "+format, append([]interface{}{ErrInvalidSatisfactionSettings}, args...)...)
 }
 
 func NewIntegrationService(repo repository.IntegrationRepository, secretsKey string) IntegrationService {
@@ -300,9 +310,20 @@ func (s *integrationService) CreateTransitionTrigger(ctx context.Context, transi
 		ExecutionOrder:       req.ExecutionOrder,
 		IsAsync:              isAsync,
 		IsActive:             isActive,
+		AutoComplete:         true,
+	}
+	if err := s.applySatisfactionSettings(ctx, t, req); err != nil {
+		return nil, err
 	}
 	if err := s.repo.CreateTransitionTrigger(ctx, t); err != nil {
 		return nil, err
+	}
+	if t.SatisfactionEnabled {
+		// Sent synchronously. Saved separately because GORM replaces false with the column default on create.
+		t.IsAsync = false
+		if err := s.repo.UpdateTransitionTrigger(ctx, t); err != nil {
+			return nil, err
+		}
 	}
 	if len(req.ClassificationIDs) > 0 {
 		classUUIDs, err := parseUUIDs(req.ClassificationIDs)
@@ -314,6 +335,98 @@ func (s *integrationService) CreateTransitionTrigger(ctx context.Context, transi
 		}
 	}
 	return s.repo.FindTransitionTriggerByID(ctx, t.ID)
+}
+
+// applySatisfactionSettings copies the request's satisfaction settings onto the trigger,
+// fills in defaults and validates the result. Omitted fields keep their current value.
+func (s *integrationService) applySatisfactionSettings(ctx context.Context, t *models.WorkflowTransitionTrigger, req *models.WorkflowTransitionTriggerRequest) error {
+	if req.SatisfactionEnabled != nil {
+		t.SatisfactionEnabled = *req.SatisfactionEnabled
+	}
+	if req.TimerValue != nil {
+		t.TimerValue = *req.TimerValue
+	} else if t.TimerValue == 0 {
+		t.TimerValue = models.DefaultSatisfactionTimerValue
+	}
+	if req.TimerUnit != "" {
+		t.TimerUnit = req.TimerUnit
+	} else if t.TimerUnit == "" {
+		t.TimerUnit = models.DefaultSatisfactionTimerUnit
+	}
+	if req.MaxAttempts != nil {
+		t.MaxAttempts = *req.MaxAttempts
+	} else if t.MaxAttempts == 0 {
+		t.MaxAttempts = models.DefaultSatisfactionMaxAttempts
+	}
+	if req.DefaultFlag != "" {
+		t.DefaultFlag = req.DefaultFlag
+	} else if t.DefaultFlag == "" {
+		t.DefaultFlag = models.SatisfactionAutoSatisfied
+	}
+	if req.AutoComplete != nil {
+		t.AutoComplete = *req.AutoComplete
+	}
+	for _, f := range []struct {
+		value string
+		dest  **uuid.UUID
+		name  string
+	}{
+		{req.FinalStateID, &t.FinalStateID, "final_state_id"},
+		{req.NotSatisfiedStateID, &t.NotSatisfiedStateID, "not_satisfied_state_id"},
+	} {
+		if f.value == "" {
+			continue
+		}
+		id, err := uuid.Parse(f.value)
+		if err != nil {
+			return invalidSatisfaction("invalid %s", f.name)
+		}
+		*f.dest = &id
+	}
+	if !t.SatisfactionEnabled {
+		return nil
+	}
+
+	switch t.TimerUnit {
+	case "minutes", "hours", "days":
+	default:
+		return invalidSatisfaction("timer_unit must be minutes, hours or days")
+	}
+	switch t.DefaultFlag {
+	case models.SatisfactionSatisfied, models.SatisfactionNotSatisfied, models.SatisfactionAutoSatisfied:
+	default:
+		return invalidSatisfaction("default_flag must be satisfied, not_satisfied or auto_satisfied")
+	}
+	t.IsAsync = false
+	if t.TimerValue <= 0 || t.MaxAttempts <= 0 {
+		return invalidSatisfaction("timer_value and max_attempts must be greater than 0")
+	}
+	if t.FinalStateID == nil || t.NotSatisfiedStateID == nil {
+		return invalidSatisfaction("final_state_id and not_satisfied_state_id are required when satisfaction is enabled")
+	}
+	if s.workflowRepo == nil {
+		return errors.New("workflow repository is not configured")
+	}
+	transition, err := s.workflowRepo.FindTransitionByIDWithRelations(ctx, t.WorkflowTransitionID)
+	if err != nil {
+		return errors.New("transition not found")
+	}
+	for _, stateID := range []uuid.UUID{*t.FinalStateID, *t.NotSatisfiedStateID} {
+		state, err := s.workflowRepo.FindStateByID(ctx, stateID)
+		if err != nil || state.WorkflowID != transition.WorkflowID {
+			return invalidSatisfaction("satisfaction states must belong to the transition's workflow")
+		}
+	}
+	others, err := s.repo.ListTransitionTriggers(ctx, t.WorkflowTransitionID)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.ID != t.ID && other.SatisfactionEnabled {
+			return invalidSatisfaction("this transition already has a satisfaction-enabled trigger")
+		}
+	}
+	return nil
 }
 
 func (s *integrationService) ListTransitionTriggers(ctx context.Context, transitionID uuid.UUID) ([]models.WorkflowTransitionTrigger, error) {
@@ -338,6 +451,9 @@ func (s *integrationService) UpdateTransitionTrigger(ctx context.Context, id uui
 	if req.IsActive != nil {
 		t.IsActive = *req.IsActive
 	}
+	if err := s.applySatisfactionSettings(ctx, t, req); err != nil {
+		return nil, err
+	}
 	if err := s.repo.UpdateTransitionTrigger(ctx, t); err != nil {
 		return nil, err
 	}
@@ -349,6 +465,10 @@ func (s *integrationService) UpdateTransitionTrigger(ctx context.Context, id uui
 		return nil, err
 	}
 	return s.repo.FindTransitionTriggerByID(ctx, id)
+}
+
+func (s *integrationService) SetWorkflowRepository(repo repository.WorkflowRepository) {
+	s.workflowRepo = repo
 }
 
 func (s *integrationService) DeleteTransitionTrigger(ctx context.Context, id uuid.UUID) error {
