@@ -260,13 +260,11 @@ type CallLogFilter struct {
 	Page  int `query:"page"  json:"page"  validate:"omitempty,gte=1,lte=1000"`
 	Limit int `query:"limit" json:"limit" validate:"omitempty,gte=1,lte=100"`
 
-	// Call search filters, all optional. From and To are parsed in the handler.
-	From         *time.Time `query:"-" json:"from"`
-	To           *time.Time `query:"-" json:"to"`
-	CallerNumber string     `query:"caller_number" json:"caller_number" validate:"omitempty,max=50"`
-	DialedNumber string     `query:"dialed_number" json:"dialed_number" validate:"omitempty,max=50"`
-	SortBy       string     `query:"sort_by"  json:"sort_by"  validate:"omitempty,oneof=created_at duration"`
-	SortDir      string     `query:"sort_dir" json:"sort_dir" validate:"omitempty,oneof=asc desc"`
+	// Call search filters, all optional.
+	CallerNumber string `query:"caller_number" json:"caller_number" validate:"omitempty,max=50"`
+	DialedNumber string `query:"dialed_number" json:"dialed_number" validate:"omitempty,max=50"`
+	SortBy       string `query:"sort_by"  json:"sort_by"  validate:"omitempty,oneof=created_at duration"`
+	SortDir      string `query:"sort_dir" json:"sort_dir" validate:"omitempty,oneof=asc desc"`
 }
 
 // CallLogStats represents statistics for call logs

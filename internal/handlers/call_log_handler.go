@@ -175,7 +175,7 @@ func (h *CallLogHandler) ListCallLogs(c *fiber.Ctx) error {
 		}
 	}
 
-	if key := parseCallSearchParams(c.Query("from"), c.Query("to"), c.Query("agent_id"), &filter); key != "" {
+	if key := parseCallSearchParams(c.Query("agent_id"), &filter); key != "" {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(c.UserContext(), key))
 	}
 
@@ -464,10 +464,10 @@ func (h *CallLogHandler) GetSipInfo(c *fiber.Ctx) error {
 	})
 }
 
-// parseCallSearchParams parses from/to (RFC3339) and agent_id (comma-separated)
-// and checks the numbers are digits with an optional leading +. Returns an i18n
-// error key, or "".
-func parseCallSearchParams(fromStr, toStr, agentIDStr string, filter *models.CallLogFilter) string {
+// parseCallSearchParams parses agent_id (comma-separated), checks the numbers
+// are digits with an optional leading + and that end_date is not before
+// start_date. Returns an i18n error key, or "".
+func parseCallSearchParams(agentIDStr string, filter *models.CallLogFilter) string {
 	for _, n := range []*string{&filter.CallerNumber, &filter.DialedNumber} {
 		// The + is dropped so +9665… also finds numbers stored as 9665…; an
 		// unencoded + arrives as a space, hence the TrimSpace.
@@ -476,21 +476,7 @@ func parseCallSearchParams(fromStr, toStr, agentIDStr string, filter *models.Cal
 			return "call_search_invalid_number"
 		}
 	}
-	if fromStr != "" {
-		t, err := time.Parse(time.RFC3339, fromStr)
-		if err != nil {
-			return "call_search_invalid_datetime"
-		}
-		filter.From = &t
-	}
-	if toStr != "" {
-		t, err := time.Parse(time.RFC3339, toStr)
-		if err != nil {
-			return "call_search_invalid_datetime"
-		}
-		filter.To = &t
-	}
-	if filter.From != nil && filter.To != nil && filter.To.Before(*filter.From) {
+	if filter.StartDate != nil && filter.EndDate != nil && filter.EndDate.Before(*filter.StartDate) {
 		return "call_search_end_before_start"
 	}
 	if agentIDStr != "" {

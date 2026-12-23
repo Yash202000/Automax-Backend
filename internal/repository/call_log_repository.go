@@ -203,8 +203,7 @@ func (r *callLogRepository) ListSummary(ctx context.Context, filter *models.Call
 	offset := (filter.Page - 1) * filter.Limit
 	err := query.
 		Select("id, call_uuid, call_type, start_at, end_at, status, meta, created_at").
-		// ctid order: From/To and their filters pick participants by it.
-		Preload("Participants", func(db *gorm.DB) *gorm.DB { return db.Order("ctid") }).
+		Preload("Participants").
 		Preload("Attachments").
 		Order(callSearchOrder(filter)).
 		Offset(offset).
@@ -336,17 +335,12 @@ func (r *callLogRepository) FindAttachmentByID(ctx context.Context, id uuid.UUID
 
 // applyCallSearchFilters adds the call search filters that are set.
 func applyCallSearchFilters(query *gorm.DB, filter *models.CallLogFilter) *gorm.DB {
-	if filter.From != nil {
-		query = query.Where("created_at >= ?", *filter.From)
-	}
-	if filter.To != nil {
-		query = query.Where("created_at <= ?", *filter.To)
-	}
 	if filter.CallerNumber != "" {
-		query = query.Where(shownNumberMatches(fromPartySQL), "%"+filter.CallerNumber+"%")
+		query = query.Where(partyNumberMatches("cp.role = 'initiator'"), "%"+filter.CallerNumber+"%")
 	}
 	if filter.DialedNumber != "" {
-		query = query.Where(shownNumberMatches(toPartySQL), "%"+filter.DialedNumber+"%")
+		// Any receiving party (the "To" side).
+		query = query.Where(partyNumberMatches("cp.role <> 'initiator'"), "%"+filter.DialedNumber+"%")
 	}
 	if len(filter.AgentIDs) > 0 {
 		// Same user match as the ParticipantID scope.
@@ -361,24 +355,16 @@ func applyCallSearchFilters(query *gorm.DB, filter *models.CallLogFilter) *gorm.
 	return query
 }
 
-// The numbers the list shows as From and To: the last initiator and the first
-// other participant, in the ctid order ListSummary preloads participants in.
-const (
-	fromPartySQL = `(SELECT cp.phone_number FROM call_participants cp
-		WHERE cp.call_log_id = call_logs.id AND cp.role = 'initiator' ORDER BY cp.ctid DESC LIMIT 1)`
-	toPartySQL = `(SELECT cp.phone_number FROM call_participants cp
-		WHERE cp.call_log_id = call_logs.id AND cp.role <> 'initiator' ORDER BY cp.ctid LIMIT 1)`
-)
-
-// shownNumberMatches matches a party's number as the list shows it: the current
-// extension of the user it belongs to, else the stored number (also for users
-// without an extension).
-func shownNumberMatches(partySQL string) string {
-	return `EXISTS (SELECT 1 FROM (SELECT ` + partySQL + ` AS num) p
-		LEFT JOIN users u ON u.deleted_at IS NULL AND (u.phone = p.num
-			OR u.id IN (SELECT user_id FROM extension_assignments WHERE extension = p.num))
+// partyNumberMatches matches a participant's number as the list shows it: the
+// current extension of the user the stored number belongs to, else the stored
+// number itself.
+func partyNumberMatches(roleCond string) string {
+	return `EXISTS (SELECT 1 FROM call_participants cp
+		LEFT JOIN users u ON u.deleted_at IS NULL AND (u.phone = cp.phone_number
+			OR u.id IN (SELECT user_id FROM extension_assignments WHERE extension = cp.phone_number))
 		LEFT JOIN extension_assignments ea ON ea.user_id = u.id
-		WHERE COALESCE(ea.extension, p.num) ILIKE ?)`
+		WHERE cp.call_log_id = call_logs.id AND ` + roleCond + `
+			AND COALESCE(ea.extension, cp.phone_number) ILIKE ?)`
 }
 
 // callSearchOrder returns the ORDER BY, created_at DESC by default. Ties are
