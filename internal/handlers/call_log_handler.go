@@ -465,10 +465,16 @@ func (h *CallLogHandler) GetSipInfo(c *fiber.Ctx) error {
 }
 
 // parseCallSearchParams parses from/to (RFC3339) and agent_id (comma-separated)
-// and checks the numbers are digits. Returns an i18n error key, or "".
+// and checks the numbers are digits with an optional leading +. Returns an i18n
+// error key, or "".
 func parseCallSearchParams(fromStr, toStr, agentIDStr string, filter *models.CallLogFilter) string {
-	if !isDigits(filter.CallerNumber) || !isDigits(filter.DialedNumber) {
-		return "call_search_invalid_number"
+	for _, n := range []*string{&filter.CallerNumber, &filter.DialedNumber} {
+		// The + is dropped so +9665… also finds numbers stored as 9665…; an
+		// unencoded + arrives as a space, hence the TrimSpace.
+		*n = strings.TrimPrefix(strings.TrimSpace(*n), "+")
+		if !isDigits(*n) {
+			return "call_search_invalid_number"
+		}
 	}
 	if fromStr != "" {
 		t, err := time.Parse(time.RFC3339, fromStr)

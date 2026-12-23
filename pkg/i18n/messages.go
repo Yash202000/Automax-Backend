@@ -1242,5 +1242,5 @@ var messages = map[string][2]string{
 	"call_search_invalid_datetime":  {"Invalid date/time format", "صيغة التاريخ/الوقت غير صالحة"},
 	"call_search_end_before_start":  {"The end date cannot be before the start date", "لا يمكن أن يكون تاريخ النهاية قبل تاريخ البداية"},
 	"call_search_invalid_agent_ids": {"Invalid agent selection", "اختيار الموظفين غير صالح"},
-	"call_search_invalid_number":    {"Phone numbers can contain digits only", "يجب أن يحتوي رقم الهاتف على أرقام فقط"},
+	"call_search_invalid_number":    {"Phone numbers can contain digits and a leading + only", "يجب أن يحتوي رقم الهاتف على أرقام فقط، مع علامة + اختيارية في البداية"},
 }

@@ -370,14 +370,15 @@ const (
 		WHERE cp.call_log_id = call_logs.id AND cp.role <> 'initiator' ORDER BY cp.ctid LIMIT 1)`
 )
 
-// shownNumberMatches matches the number shown for a party: the current
-// extension of the user it belongs to, or the raw number if it is no user's.
+// shownNumberMatches matches a party's number as the list shows it: the current
+// extension of the user it belongs to, else the stored number (also for users
+// without an extension).
 func shownNumberMatches(partySQL string) string {
 	return `EXISTS (SELECT 1 FROM (SELECT ` + partySQL + ` AS num) p
 		LEFT JOIN users u ON u.deleted_at IS NULL AND (u.phone = p.num
 			OR u.id IN (SELECT user_id FROM extension_assignments WHERE extension = p.num))
 		LEFT JOIN extension_assignments ea ON ea.user_id = u.id
-		WHERE COALESCE(ea.extension, CASE WHEN u.id IS NULL THEN p.num END) ILIKE ?)`
+		WHERE COALESCE(ea.extension, p.num) ILIKE ?)`
 }
 
 // callSearchOrder returns the ORDER BY, created_at DESC by default. Ties are
