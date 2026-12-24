@@ -207,8 +207,8 @@ func (r *incidentRepository) FindByIDWithRelations(ctx context.Context, id uuid.
 	if err != nil {
 		return nil, err
 	}
-	// Latest complaint raised against this incident (complaint.source_incident_id = incident.id)
-	var lc models.LinkedComplaint
+	// Complaints raised against this incident (complaint.source_incident_id = incident.id), newest first
+	var complaints []models.LinkedComplaint
 	res := r.db.WithContext(ctx).
 		Table("incidents").
 		Select(`incidents.id, incidents.incident_number, incidents.title, incidents.created_at,
@@ -220,15 +220,15 @@ func (r *incidentRepository) FindByIDWithRelations(ctx context.Context, id uuid.
 		Where("incidents.record_type = ?", "complaint").
 		Where("incidents.deleted_at IS NULL").
 		Order("incidents.created_at DESC").
-		Limit(1).
-		Scan(&lc)
+		Scan(&complaints)
 	// A failed lookup is reported in the response rather than failing the request, so it is
 	// distinguishable from "no complaint raised".
 	if res.Error != nil {
-		log.Printf("latest complaint lookup failed for incident %s: %v", id, res.Error)
+		log.Printf("linked complaints lookup failed for incident %s: %v", id, res.Error)
 		incident.ComplaintError = "complaint could not be loaded"
-	} else if res.RowsAffected > 0 {
-		incident.LatestComplaint = &lc
+	} else if len(complaints) > 0 {
+		incident.Complaints = complaints
+		incident.LatestComplaint = &complaints[0]
 	}
 	return &incident, nil
 }
