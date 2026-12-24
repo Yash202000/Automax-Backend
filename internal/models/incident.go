@@ -36,6 +36,7 @@ type Incident struct {
 
 	// Latest complaint raised against this incident (populated on detail fetch only, not a DB column)
 	LatestComplaint *LinkedComplaint `gorm:"-" json:"-"`
+	ComplaintError  string           `gorm:"-" json:"-"` // set when the complaint lookup fails
 
 	// For bulk conversions: stores multiple source incident IDs (JSON array)
 	SourceIncidentIDs []string `gorm:"type:json;serializer:json" json:"source_incident_ids,omitempty"`
@@ -980,6 +981,7 @@ type IncidentResponse struct {
 	ConvertedRequestID    *uuid.UUID              `json:"converted_request_id,omitempty"`
 	ConvertedRequest      *IncidentResponse       `json:"converted_request,omitempty"`
 	LatestComplaint       *LinkedComplaint        `json:"complaint,omitempty"`
+	ComplaintError        string                  `json:"complaint_error,omitempty"`
 	Classification        *ClassificationResponse `json:"classification,omitempty"`
 	Workflow              *WorkflowResponse       `json:"workflow,omitempty"`
 	CurrentState          *WorkflowStateResponse  `json:"current_state,omitempty"`
@@ -1238,6 +1240,7 @@ func ToIncidentResponse(i *Incident) IncidentResponse {
 	}
 
 	resp.LatestComplaint = i.LatestComplaint
+	resp.ComplaintError = i.ComplaintError
 
 	if i.ConvertedRequest != nil {
 		convertedResp := ToIncidentResponse(i.ConvertedRequest)
