@@ -31,6 +31,7 @@ type IncidentRepository interface {
 	ListByCallerNumber(ctx context.Context, callerNumber string) ([]models.CallerPreviousReport, error)
 	CreatePreviousReportLinks(ctx context.Context, incidentID uuid.UUID, previousIDs []uuid.UUID) error
 	LoadNazahaRelations(ctx context.Context, incident *models.Incident) error
+	GetNazahaReportData(ctx context.Context, incidentID uuid.UUID) (*models.NazahaReportData, error)
 	ListPreviousReports(ctx context.Context, incidentID uuid.UUID) ([]models.IncidentRef, error)
 	ReplacePreviousReportLinks(ctx context.Context, incidentID uuid.UUID, previousIDs []uuid.UUID) error
 	MatchReporterName(ctx context.Context, ids []uuid.UUID, search string) (map[uuid.UUID]bool, error)

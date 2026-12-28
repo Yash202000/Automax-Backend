@@ -163,3 +163,89 @@ func (r *incidentRepository) MatchReporterName(ctx context.Context, ids []uuid.U
 	}
 	return result, nil
 }
+
+// nazahaMilestoneJoin joins, as alias, the latest transition whose code is in the
+// bound list. Codes are trimmed (some hold a leading tab) and lowercased.
+func nazahaMilestoneJoin(alias string) string {
+	return `LEFT JOIN LATERAL (
+    SELECT TRIM(CONCAT_WS(' ', pu.first_name, pu.last_name)) AS by_name, h.transitioned_at AS at
+    FROM incident_transition_histories h
+    JOIN workflow_transitions wt ON wt.id = h.transition_id
+        AND LOWER(BTRIM(wt.code, E' \t\r\n')) IN ?
+    LEFT JOIN users pu ON pu.id = h.performed_by_id
+    WHERE h.incident_id = i.id
+    ORDER BY h.transitioned_at DESC LIMIT 1
+) ` + alias + ` ON true
+`
+}
+
+// GetNazahaReportData returns the incident data of the Nazaha incident report.
+func (r *incidentRepository) GetNazahaReportData(ctx context.Context, incidentID uuid.UUID) (*models.NazahaReportData, error) {
+	var result models.NazahaReportData
+	sql := `
+SELECT
+    i.id, i.incident_number, COALESCE(i.title, '') AS title,
+    COALESCE(i.source, '') AS source, COALESCE(i.record_type, '') AS record_type,
+    i.created_at, i.sla_breached,
+    i.classification_id, i.location_id, i.latitude, i.longitude,
+    COALESCE(i.caller_number, '')      AS caller_number,
+    COALESCE(i.content, '')            AS content,
+    COALESCE(i.notes, '')              AS notes,
+    COALESCE(i.cooperation_status, '') AS cooperation_status,
+    COALESCE(i.street, '')             AS street,
+    i.additional_location_details, i.report_region, i.report_city, i.report_address,
+    COALESCE(pr.label, '')             AS priority_label,
+    COALESCE(pr.label_ar, '')          AS priority_label_ar,
+    COALESCE(pr.name, '')              AS priority_name,
+    COALESCE(pr.name_ar, '')           AS priority_name_ar,
+    COALESCE(pr.color, '')             AS priority_color,
+    i.reporter_id, i.created_by_id,
+    COALESCE(li.incident_number, '')   AS linked_incident_number,
+    COALESCE(auth.name, '')            AS authority_name,
+    COALESCE(auth.name_ar, '')         AS authority_name_ar,
+    COALESCE(ws.name, '')              AS status_name,
+    COALESCE(ws.name_ar, '')           AS status_name_ar,
+    COALESCE(ws.color, '')             AS status_color,
+    COALESCE(NULLIF(TRIM(CONCAT_WS(' ', cb.first_name, cb.last_name)), ''), i.created_by_name, '') AS created_by_name,
+    COALESCE(NULLIF((
+        -- chr(31) separator, as names can contain commas; primary assignee first.
+        SELECT string_agg(n.name, chr(31) ORDER BY n.is_primary DESC, n.name)
+        FROM (
+            SELECT NULLIF(TRIM(CONCAT_WS(' ', u2.first_name, u2.last_name)), '') AS name,
+                   (u2.id = i.assignee_id) IS TRUE AS is_primary
+            FROM incident_assignees ia2
+            JOIN users u2 ON u2.id = ia2.user_id
+            WHERE ia2.incident_id = i.id
+        ) n
+    ), ''), TRIM(CONCAT_WS(' ', asn.first_name, asn.last_name)), '') AS assignees_name,
+    COALESCE(reg.by_name, '') AS registered_by_name, reg.at AS registered_at,
+    COALESCE(rev.by_name, '') AS assigned_by_name, rev.at AS assigned_at,
+    COALESCE(sub.by_name, '') AS submitted_by_name, sub.at AS submitted_at
+FROM incidents i
+` + nazahaMilestoneJoin("reg") + nazahaMilestoneJoin("rev") + nazahaMilestoneJoin("sub") + `LEFT JOIN LATERAL (
+    SELECT lc.name AS label, lc.name_ar AS label_ar, lv.name, lv.name_ar, lv.color
+    FROM incident_lookup_values ilv
+    JOIN lookup_values lv     ON lv.id = ilv.lookup_value_id
+    JOIN lookup_categories lc ON lc.id = lv.category_id AND lc.code = 'PRIORITY'
+    WHERE ilv.incident_id = i.id
+    LIMIT 1
+) pr ON true
+LEFT JOIN incidents li        ON li.id = i.linked_incident_id AND li.deleted_at IS NULL
+LEFT JOIN lookup_values auth  ON auth.id = i.concerned_authority_id
+LEFT JOIN workflow_states ws  ON ws.id = i.current_state_id
+LEFT JOIN users cb            ON cb.id = i.created_by_id
+LEFT JOIN users asn           ON asn.id = i.assignee_id
+WHERE i.id = ? AND i.deleted_at IS NULL`
+	if err := r.db.WithContext(ctx).Raw(sql,
+		models.NazahaRegisterTransitionCodes,
+		models.NazahaAssignForReviewTransitionCodes,
+		models.NazahaSubmitTo980TransitionCodes,
+		incidentID,
+	).Scan(&result).Error; err != nil {
+		return nil, err
+	}
+	if result.ID == uuid.Nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &result, nil
+}
