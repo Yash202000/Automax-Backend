@@ -446,7 +446,9 @@ func (h *KpiPerformanceHandler) SaveSegmentationSplit(c *fiber.Ctx) error {
 	}
 
 	// SEG-EXACT: the dialog's save needs segments == metric Actual (was SaveSegmentSplit).
-	result, err := services.SaveSegmentSplitExact(c.UserContext(), h.db, key, metric, kpiID, segmentUserID(c),
+	// SEG-LIMIT: unless "Limit total to the metric Actual" is unticked.
+	limitTotal := req.LimitTotal == nil || *req.LimitTotal
+	result, err := services.SaveSegmentSplitExact(c.UserContext(), h.db, key, metric, kpiID, segmentUserID(c), limitTotal,
 		func(existing []models.KpiSegmentation) ([]services.SegmentDraft, error) {
 			current := make(map[uuid.UUID]*uuid.UUID, len(existing))
 			for _, s := range existing {
@@ -468,9 +470,18 @@ func (h *KpiPerformanceHandler) SaveSegmentationSplit(c *fiber.Ctx) error {
 			return drafts, nil
 		})
 	if err != nil {
-		return segmentErrorResponse(c, err)
+		return segmentSplitErrorResponse(c, err) // SEG-LIMIT
 	}
 	h.logSegmentChanges(c, result)
+	// SEG-LIMIT: record a split saved above the Actual with the limit off.
+	if !limitTotal && result.Allocation.Status == services.SegmentStatusOver && result.Allocation.Remaining != nil {
+		middleware.LogAction(c, h.actionLogSvc, &services.LogActionParams{
+			Action: "update", Module: "kpi", ResourceID: key.MetricID.String(),
+			Description: fmt.Sprintf("Saved %s segments for %s %s with the total limit off: %v, %v over the metric Actual",
+				key.DimensionName, key.KpiCode, services.SegmentPeriodLabel(key.PeriodCode, key.Year), result.Allocation.Allocated, -*result.Allocation.Remaining),
+			Status: "success",
+		})
+	}
 	return utils.SuccessResponse(c, fiber.StatusOK, "", h.splitResponse(c, key, result))
 }
 
@@ -703,6 +714,16 @@ func parseOptionalUUID(raw *string) *uuid.UUID {
 // segmentErrorResponse maps segmentation errors to HTTP responses. Rule
 // violations carry a machine-readable code and details for the dialog.
 func segmentErrorResponse(c *fiber.Ctx, err error) error {
+	return segmentErrorResponseWith(c, err, "kpi_segment_allocation_exceeded_fmt")
+}
+
+// SEG-LIMIT: the Add/Edit Segment dialog's over-total message also says the
+// "Limit total to the metric Actual" box can be unticked.
+func segmentSplitErrorResponse(c *fiber.Ctx, err error) error {
+	return segmentErrorResponseWith(c, err, "kpi_segment_split_limit_exceeded_fmt")
+}
+
+func segmentErrorResponseWith(c *fiber.Ctx, err error, exceededKey string) error {
 	ctx := c.UserContext()
 	fail := func(status int, code, message string, details fiber.Map) error {
 		c.Locals(utils.LocalErrorMessage, message)
@@ -723,7 +744,7 @@ func segmentErrorResponse(c *fiber.Ctx, err error) error {
 			fiber.Map{"actual": notEqual.Actual, "allocated": notEqual.Allocated, "remaining": notEqual.Remaining})
 	case errors.As(err, &exceeded):
 		return fail(fiber.StatusUnprocessableEntity, "SEGMENT_ALLOCATION_EXCEEDED",
-			i18n.Tf(ctx, "kpi_segment_allocation_exceeded_fmt", exceeded.Allocated, exceeded.Over, exceeded.Actual),
+			i18n.Tf(ctx, exceededKey, exceeded.Allocated, exceeded.Over, exceeded.Actual),
 			fiber.Map{"actual": exceeded.Actual, "allocated": exceeded.Allocated, "over": exceeded.Over})
 	case errors.As(err, &unavailable):
 		a := unavailable.Actual

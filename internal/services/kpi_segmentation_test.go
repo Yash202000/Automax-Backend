@@ -313,20 +313,51 @@ func TestCheckSegmentAllocationExact(t *testing.T) {
 	var notEqual *ErrSegmentAllocationNotEqual
 	var unavailable *ErrSegmentActualUnavailable
 
-	if err := CheckSegmentAllocationExact(avail, 2, 86); err != nil {
+	if err := CheckSegmentAllocationExact(avail, 2, 86, true); err != nil {
 		t.Fatalf("equal total: %v", err)
 	}
-	if err := CheckSegmentAllocationExact(avail, 2, 92); !errors.As(err, &over) || over.Over != 6 {
+	if err := CheckSegmentAllocationExact(avail, 2, 92, true); !errors.As(err, &over) || over.Over != 6 {
 		t.Fatalf("over total: %v", err)
 	}
-	if err := CheckSegmentAllocationExact(avail, 2, 80); err != nil { // SEG-EXACT v2: less than the Actual is allowed
+	if err := CheckSegmentAllocationExact(avail, 2, 80, true); err != nil { // SEG-EXACT v2: less than the Actual is allowed
 		t.Fatalf("partial total: %v", err)
 	}
 	_ = notEqual
-	if err := CheckSegmentAllocationExact(SegmentationActual{}, 1, 5); !errors.As(err, &unavailable) {
+	if err := CheckSegmentAllocationExact(SegmentationActual{}, 1, 5, true); !errors.As(err, &unavailable) {
 		t.Fatalf("unavailable Actual: %v", err)
 	}
-	if err := CheckSegmentAllocationExact(SegmentationActual{}, 0, 0); err != nil {
+	if err := CheckSegmentAllocationExact(SegmentationActual{}, 0, 0, true); err != nil {
 		t.Fatalf("clearing a split: %v", err)
+	}
+}
+
+// SEG-LIMIT: "Limit total to the metric Actual" ticked / unticked.
+func TestCheckSegmentAllocationExactLimit(t *testing.T) {
+	v := 145.0
+	avail := SegmentationActual{Available: true, Actual: &v}
+	var over *ErrSegmentAllocationExceeded
+	var unavailable *ErrSegmentActualUnavailable
+
+	// Ticked: equal and below save, a little above (145.5) is over.
+	for _, total := range []float64{145, 144.5, 80} {
+		if err := CheckSegmentAllocationExact(avail, 3, total, true); err != nil {
+			t.Fatalf("limit on, total %v: %v", total, err)
+		}
+	}
+	if err := CheckSegmentAllocationExact(avail, 3, 145.5, true); !errors.As(err, &over) || over.Over != 0.5 {
+		t.Fatalf("limit on, 145.5: %v", err)
+	}
+	if err := CheckSegmentAllocationExact(avail, 4, 174.5, true); !errors.As(err, &over) || over.Over != 29.5 || over.Allocated != 174.5 || over.Actual != 145 {
+		t.Fatalf("limit on, 174.5: %v", err)
+	}
+
+	// Unticked: any total saves, but an approved Actual is still needed.
+	for _, total := range []float64{174.5, 145.5, 145, 80} {
+		if err := CheckSegmentAllocationExact(avail, 4, total, false); err != nil {
+			t.Fatalf("limit off, total %v: %v", total, err)
+		}
+	}
+	if err := CheckSegmentAllocationExact(SegmentationActual{}, 1, 5, false); !errors.As(err, &unavailable) {
+		t.Fatalf("limit off, no Actual: %v", err)
 	}
 }
