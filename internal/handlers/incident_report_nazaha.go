@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -688,12 +689,14 @@ func (h *IncidentHandler) writeNazahaAttachments(
 			fmt.Fprintf(b, `<tr><td>%d</td><td dir="auto">%s</td><td>%s</td><td>%s</td><td dir="auto">%s</td></tr>`,
 				i+1, name, esc(nazahaAttachmentType(att, isArabic)), esc(nazahaFileSize(att.FileSize)), esc(uploadedBy))
 
-			mime, isImage := nazahaThumbnailMime(att.MimeType)
+			_, isImage := nazahaThumbnailMime(att.MimeType)
 			if att.DeletedAt == nil && isImage && att.FilePath != "" && h.storage != nil {
 				if fr, ferr := h.storage.GetFile(ctx, att.FilePath); ferr == nil {
-					if data, rerr := io.ReadAll(fr); rerr == nil && len(data) > 0 {
-						thumbs = append(thumbs, thumb{i + 1, att.FileName,
-							"data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)})
+					if data, rerr := io.ReadAll(fr); rerr == nil {
+						if mime, ok := nazahaSniffImage(data); ok {
+							thumbs = append(thumbs, thumb{i + 1, att.FileName,
+								"data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)})
+						}
 					}
 					fr.Close()
 				}
@@ -857,6 +860,13 @@ func nazahaThumbnailMime(mimeType string) (string, bool) {
 		m = "image/jpeg"
 	}
 	return m, nazahaThumbnailImageTypes[m]
+}
+
+// nazahaSniffImage returns the image type detected from the file's content, and
+// whether it is one that may be embedded.
+func nazahaSniffImage(data []byte) (string, bool) {
+	mime := http.DetectContentType(data)
+	return mime, nazahaThumbnailImageTypes[mime]
 }
 
 // nazahaReportJSON maps a report bundle to its JSON form.

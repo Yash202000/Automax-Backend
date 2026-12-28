@@ -165,13 +165,14 @@ func (r *incidentRepository) MatchReporterName(ctx context.Context, ids []uuid.U
 }
 
 // nazahaMilestoneJoin joins, as alias, the latest transition whose code is in the
-// bound list. Codes are trimmed (some hold a leading tab) and lowercased.
-func nazahaMilestoneJoin(alias string) string {
+// list bound to the named parameter param. Codes are trimmed (some hold a leading
+// tab) and lowercased.
+func nazahaMilestoneJoin(alias, param string) string {
 	return `LEFT JOIN LATERAL (
     SELECT TRIM(CONCAT_WS(' ', pu.first_name, pu.last_name)) AS by_name, h.transitioned_at AS at
     FROM incident_transition_histories h
     JOIN workflow_transitions wt ON wt.id = h.transition_id
-        AND LOWER(BTRIM(wt.code, E' \t\r\n')) IN ?
+        AND LOWER(BTRIM(wt.code, E' \t\r\n')) IN @` + param + `
     LEFT JOIN users pu ON pu.id = h.performed_by_id
     WHERE h.incident_id = i.id
     ORDER BY h.transitioned_at DESC LIMIT 1
@@ -222,7 +223,7 @@ SELECT
     COALESCE(rev.by_name, '') AS assigned_by_name, rev.at AS assigned_at,
     COALESCE(sub.by_name, '') AS submitted_by_name, sub.at AS submitted_at
 FROM incidents i
-` + nazahaMilestoneJoin("reg") + nazahaMilestoneJoin("rev") + nazahaMilestoneJoin("sub") + `LEFT JOIN LATERAL (
+` + nazahaMilestoneJoin("reg", "register") + nazahaMilestoneJoin("rev", "assign") + nazahaMilestoneJoin("sub", "submit") + `LEFT JOIN LATERAL (
     SELECT lc.name AS label, lc.name_ar AS label_ar, lv.name, lv.name_ar, lv.color
     FROM incident_lookup_values ilv
     JOIN lookup_values lv     ON lv.id = ilv.lookup_value_id
@@ -235,13 +236,13 @@ LEFT JOIN lookup_values auth  ON auth.id = i.concerned_authority_id
 LEFT JOIN workflow_states ws  ON ws.id = i.current_state_id
 LEFT JOIN users cb            ON cb.id = i.created_by_id
 LEFT JOIN users asn           ON asn.id = i.assignee_id
-WHERE i.id = ? AND i.deleted_at IS NULL`
-	if err := r.db.WithContext(ctx).Raw(sql,
-		models.NazahaRegisterTransitionCodes,
-		models.NazahaAssignForReviewTransitionCodes,
-		models.NazahaSubmitTo980TransitionCodes,
-		incidentID,
-	).Scan(&result).Error; err != nil {
+WHERE i.id = @id AND i.deleted_at IS NULL`
+	if err := r.db.WithContext(ctx).Raw(sql, map[string]any{
+		"register": models.NazahaRegisterTransitionCodes,
+		"assign":   models.NazahaAssignForReviewTransitionCodes,
+		"submit":   models.NazahaSubmitTo980TransitionCodes,
+		"id":       incidentID,
+	}).Scan(&result).Error; err != nil {
 		return nil, err
 	}
 	if result.ID == uuid.Nil {
