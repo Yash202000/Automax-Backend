@@ -336,11 +336,13 @@ func (r *callLogRepository) FindAttachmentByID(ctx context.Context, id uuid.UUID
 // applyCallSearchFilters adds the call search filters that are set.
 func applyCallSearchFilters(query *gorm.DB, filter *models.CallLogFilter) *gorm.DB {
 	if filter.CallerNumber != "" {
-		query = query.Where(partyNumberMatches("cp.role = 'initiator'"), "%"+filter.CallerNumber+"%")
+		pat := "%" + filter.CallerNumber + "%"
+		query = query.Where(partyNumberMatches("cp.role = 'initiator'"), pat, pat)
 	}
 	if filter.DialedNumber != "" {
 		// Any receiving party (the "To" side).
-		query = query.Where(partyNumberMatches("cp.role <> 'initiator'"), "%"+filter.DialedNumber+"%")
+		pat := "%" + filter.DialedNumber + "%"
+		query = query.Where(partyNumberMatches("cp.role <> 'initiator'"), pat, pat)
 	}
 	if len(filter.AgentIDs) > 0 {
 		// Same user match as the ParticipantID scope.
@@ -355,8 +357,8 @@ func applyCallSearchFilters(query *gorm.DB, filter *models.CallLogFilter) *gorm.
 	return query
 }
 
-// partyNumberMatches matches a participant's number as the list shows it: the
-// current extension of the user the stored number belongs to, else the stored
+// partyNumberMatches matches a participant by the extension the list shows (the
+// current extension of the user the stored number belongs to) or by the stored
 // number itself.
 func partyNumberMatches(roleCond string) string {
 	return `EXISTS (SELECT 1 FROM call_participants cp
@@ -364,7 +366,7 @@ func partyNumberMatches(roleCond string) string {
 			OR u.id IN (SELECT user_id FROM extension_assignments WHERE extension = cp.phone_number))
 		LEFT JOIN extension_assignments ea ON ea.user_id = u.id
 		WHERE cp.call_log_id = call_logs.id AND ` + roleCond + `
-			AND COALESCE(ea.extension, cp.phone_number) ILIKE ?)`
+			AND (ea.extension ILIKE ? OR cp.phone_number ILIKE ?))`
 }
 
 // callSearchOrder returns the ORDER BY, created_at DESC by default. Ties are

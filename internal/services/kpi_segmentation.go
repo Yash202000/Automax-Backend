@@ -309,7 +309,11 @@ func (e *ErrSegmentAllocationNotEqual) Error() string {
 // an already-over total (unlike CheckSegmentAllocation). An empty split (newTotal 0 with no segments)
 // is always allowed so a split can be cleared.
 // Revert: call CheckSegmentAllocation instead (see saveSegmentSplit).
-func CheckSegmentAllocationExact(actual SegmentationActual, segments int, newTotal float64) error {
+//
+// SEG-LIMIT: limitTotal false ("Limit total to the metric Actual"
+// unticked) allows a total above the Actual. An approved Actual is still
+// required.
+func CheckSegmentAllocationExact(actual SegmentationActual, segments int, newTotal float64, limitTotal bool) error {
 	newTotal = roundSegment(newTotal)
 	if segments == 0 {
 		return nil
@@ -318,7 +322,7 @@ func CheckSegmentAllocationExact(actual SegmentationActual, segments int, newTot
 		return &ErrSegmentActualUnavailable{Actual: actual}
 	}
 	limit := roundSegment(*actual.Actual)
-	if newTotal > limit {
+	if limitTotal && newTotal > limit { // SEG-LIMIT
 		return &ErrSegmentAllocationExceeded{Actual: limit, Allocated: newTotal, Over: roundSegment(newTotal - limit)}
 	}
 	// SEG-EXACT v2 (user: "equal and less than equal both allow"): a total
@@ -387,20 +391,21 @@ type SegmentChange struct {
 // saves cannot together push it over the Actual.
 func SaveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *models.KpiMetric, kpiID uuid.UUID, userID *uuid.UUID,
 	mutate func(existing []models.KpiSegmentation) ([]SegmentDraft, error)) (*SegmentSaveResult, error) {
-	return saveSegmentSplit(ctx, db, key, metric, kpiID, userID, false, mutate)
+	return saveSegmentSplit(ctx, db, key, metric, kpiID, userID, false, true, mutate)
 }
 
 // SEG-EXACT: SaveSegmentSplitExact is SaveSegmentSplit for the Add/Edit
 // Segment dialog: the split is saved only when its segments total at most
 // the metric Actual (or it has no segments left).
 // Revert: have SaveSegmentationSplit call SaveSegmentSplit again.
+// SEG-LIMIT: limitTotal false lets the total go above the Actual.
 func SaveSegmentSplitExact(ctx context.Context, db *gorm.DB, key SegmentKey, metric *models.KpiMetric, kpiID uuid.UUID, userID *uuid.UUID,
-	mutate func(existing []models.KpiSegmentation) ([]SegmentDraft, error)) (*SegmentSaveResult, error) {
-	return saveSegmentSplit(ctx, db, key, metric, kpiID, userID, true, mutate)
+	limitTotal bool, mutate func(existing []models.KpiSegmentation) ([]SegmentDraft, error)) (*SegmentSaveResult, error) {
+	return saveSegmentSplit(ctx, db, key, metric, kpiID, userID, true, limitTotal, mutate)
 }
 
 func saveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *models.KpiMetric, kpiID uuid.UUID, userID *uuid.UUID,
-	exact bool, mutate func(existing []models.KpiSegmentation) ([]SegmentDraft, error)) (*SegmentSaveResult, error) {
+	exact, limitTotal bool, mutate func(existing []models.KpiSegmentation) ([]SegmentDraft, error)) (*SegmentSaveResult, error) {
 
 	result := &SegmentSaveResult{}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -434,7 +439,7 @@ func saveSegmentSplit(ctx context.Context, db *gorm.DB, key SegmentKey, metric *
 		result.Actual = ResolveSegmentationActual(tx, metric, kpiID, key.KpiType, key.KpiCode, key.Year, key.PeriodCode) // SEG-PERIOD
 		check := CheckSegmentAllocation(result.Actual, currentTotal, newTotal)
 		if exact { // SEG-EXACT
-			check = CheckSegmentAllocationExact(result.Actual, len(drafts), newTotal)
+			check = CheckSegmentAllocationExact(result.Actual, len(drafts), newTotal, limitTotal) // SEG-LIMIT
 		}
 		if err := check; err != nil {
 			return err

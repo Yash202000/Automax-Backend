@@ -783,6 +783,9 @@ type KpiSegmentationSplitRequest struct {
 	// Required (an empty list deletes the whole split; a missing one is
 	// refused so a malformed request cannot do that by accident).
 	Segments []KpiSegmentationSplitItem `json:"segments" validate:"required,max=200,dive"`
+	// SEG-LIMIT: "Limit total to the metric Actual". Missing means true, so
+	// the total stays capped unless the user unticks the box.
+	LimitTotal *bool `json:"limit_total"`
 }
 
 type KpiSegmentationSplitItem struct {
