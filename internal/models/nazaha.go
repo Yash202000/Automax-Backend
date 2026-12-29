@@ -30,6 +30,26 @@ const (
 	ActionLogModuleReporterReveal = "reporter_reveal"
 )
 
+// Transition codes behind the report's workflow milestones (compared trimmed and
+// lowercase). Add a code here when a new transition should count.
+var (
+	// NazahaRegisterTransitionCodes: "Registered By/At" (Draft -> New).
+	NazahaRegisterTransitionCodes = []string{
+		"register_incident",
+	}
+	// NazahaAssignForReviewTransitionCodes: "Assigned for Review By/At".
+	NazahaAssignForReviewTransitionCodes = []string{
+		"assign_to_group_leader",
+		"assign_to_supervising_officer",
+	}
+	// NazahaSubmitTo980TransitionCodes: "Submitted to 980 Inbox By/At".
+	NazahaSubmitTo980TransitionCodes = []string{
+		"direct_submission_to_980",
+		"group_leader_review_submit",
+		"supervising_officer_review_submit",
+	}
+)
+
 // NazahaWorkflowFields are the workflow fields checked for Nazaha. "reporter_phone"
 // is the caller number; the reporter's mobile is "reporter_mobile".
 var NazahaWorkflowFields = []string{
@@ -246,4 +266,131 @@ func hideUncooperativeReporter(resp *IncidentResponse) {
 // operator who created the incident (older reports).
 func HasReporterContact(i *Incident) bool {
 	return i.ReporterID != nil && (i.CreatedByID == nil || *i.CreatedByID != *i.ReporterID)
+}
+
+// NazahaReportData is the incident data printed in the Nazaha incident report.
+type NazahaReportData struct {
+	ID                        uuid.UUID  `db:"id"`
+	IncidentNumber            string     `db:"incident_number"`
+	Title                     string     `db:"title"`
+	Source                    string     `db:"source"`
+	RecordType                string     `db:"record_type"`
+	CreatedAt                 time.Time  `db:"created_at"`
+	SLABreached               bool       `db:"sla_breached"`
+	StatusName                string     `db:"status_name"`
+	StatusNameAr              string     `db:"status_name_ar"`
+	StatusColor               string     `db:"status_color"`
+	ClassificationID          *uuid.UUID `db:"classification_id"`
+	LocationID                *uuid.UUID `db:"location_id"`
+	Latitude                  *float64   `db:"latitude"`
+	Longitude                 *float64   `db:"longitude"`
+	CallerNumber              string     `db:"caller_number"`
+	Content                   string     `db:"content"`
+	Notes                     string     `db:"notes"`
+	Street                    string     `db:"street"` // printed as the reporter's Region
+	AdditionalLocationDetails string     `db:"additional_location_details"`
+	ReportRegion              string     `db:"report_region"`
+	ReportCity                string     `db:"report_city"`
+	ReportAddress             string     `db:"report_address"`
+	PriorityLabel             string     `db:"priority_label"`
+	PriorityLabelAr           string     `db:"priority_label_ar"`
+	PriorityName              string     `db:"priority_name"`
+	PriorityNameAr            string     `db:"priority_name_ar"`
+	PriorityColor             string     `db:"priority_color"`
+	CooperationStatus         string     `db:"cooperation_status"`
+	ReporterID                *uuid.UUID `db:"reporter_id"`
+	CreatedByID               *uuid.UUID `db:"created_by_id"`
+	LinkedIncidentNumber      string     `db:"linked_incident_number"`
+	AuthorityName             string     `db:"authority_name"`
+	AuthorityNameAr           string     `db:"authority_name_ar"`
+	CreatedByName             string     `db:"created_by_name"`
+	AssigneesName             string     `db:"assignees_name"`
+	RegisteredByName          string     `db:"registered_by_name"`
+	RegisteredAt              *time.Time `db:"registered_at"`
+	AssignedByName            string     `db:"assigned_by_name"`
+	AssignedAt                *time.Time `db:"assigned_at"`
+	SubmittedByName           string     `db:"submitted_by_name"`
+	SubmittedAt               *time.Time `db:"submitted_at"`
+}
+
+// NazahaReportResponse is the Nazaha incident report as JSON (format=json): the
+// data the PDF prints, with values in the requested language.
+type NazahaReportResponse struct {
+	ID                  uuid.UUID                        `json:"id"`
+	IncidentNumber      string                           `json:"incident_number"`
+	ReportDate          time.Time                        `json:"report_date"`
+	PreviousReports     []string                         `json:"previous_reports"`
+	LinkedReport        string                           `json:"linked_report"`
+	Title               string                           `json:"title"`
+	Source              string                           `json:"source"`
+	RecordType          string                           `json:"record_type"`
+	CallerNumber        string                           `json:"caller_number"`
+	Classification      string                           `json:"classification"`
+	ProcessingBranch    string                           `json:"processing_branch"`
+	PriorityLabel       string                           `json:"priority_label"`
+	Priority            string                           `json:"priority"`
+	PriorityColor       string                           `json:"priority_color"`
+	ConcernedAuthority  string                           `json:"concerned_authority"`
+	CooperationStatus   string                           `json:"cooperation_status"`
+	ReporterHidden      bool                             `json:"reporter_hidden"`
+	Reporter            *ReporterDetailsResponse         `json:"reporter,omitempty"`
+	Content             string                           `json:"content"`
+	Notes               string                           `json:"notes"`
+	ReporterLocation    NazahaReporterLocationResponse   `json:"reporter_location"`
+	ReportLocation      NazahaReportLocationResponse     `json:"report_location"`
+	Status              string                           `json:"status"`
+	StatusColor         string                           `json:"status_color"`
+	SLABreached         bool                             `json:"sla_breached"`
+	CreatedBy           string                           `json:"created_by"`
+	AssignedTo          []string                         `json:"assigned_to"`
+	RegisteredBy        string                           `json:"registered_by"`
+	RegisteredAt        *time.Time                       `json:"registered_at"`
+	AssignedForReviewBy string                           `json:"assigned_for_review_by"`
+	AssignedForReviewAt *time.Time                       `json:"assigned_for_review_at"`
+	SubmittedTo980By    string                           `json:"submitted_to_980_by"`
+	SubmittedTo980At    *time.Time                       `json:"submitted_to_980_at"`
+	Attachments         []NazahaReportAttachmentResponse `json:"attachments"`
+	Revisions           []NazahaReportRevisionResponse   `json:"revisions"`
+}
+
+// NazahaReporterLocationResponse is the report's Reporter Location section.
+type NazahaReporterLocationResponse struct {
+	Region                    string   `json:"region"`
+	AdditionalLocationDetails string   `json:"additional_location_details"`
+	Longitude                 *float64 `json:"longitude"`
+	Latitude                  *float64 `json:"latitude"`
+}
+
+// NazahaReportLocationResponse is the report's Report Location section.
+type NazahaReportLocationResponse struct {
+	Region  string `json:"region"`
+	City    string `json:"city"`
+	Address string `json:"address"`
+}
+
+// NazahaReportAttachmentResponse is one attachment of the report.
+type NazahaReportAttachmentResponse struct {
+	Group      string    `json:"group"` // creation, closure or other
+	FileName   string    `json:"file_name"`
+	MimeType   string    `json:"mime_type"`
+	FileSize   int64     `json:"file_size"`
+	UploadedBy string    `json:"uploaded_by"`
+	UploadedAt time.Time `json:"uploaded_at"`
+	Deleted    bool      `json:"deleted"`
+}
+
+// NazahaReportRevisionResponse is one revision of the report's Revision History.
+type NazahaReportRevisionResponse struct {
+	Date        time.Time                            `json:"date"`
+	PerformedBy string                               `json:"performed_by"`
+	Action      string                               `json:"action"`
+	Description string                               `json:"description"`
+	Changes     []NazahaReportRevisionChangeResponse `json:"changes"`
+}
+
+// NazahaReportRevisionChangeResponse is one field change of a revision.
+type NazahaReportRevisionChangeResponse struct {
+	Field    string  `json:"field"`
+	OldValue *string `json:"old_value"`
+	NewValue *string `json:"new_value"`
 }

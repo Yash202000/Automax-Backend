@@ -554,6 +554,10 @@ func (h *IncidentHandler) GenerateReport(c *fiber.Ctx) error {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(c.UserContext(), "invalid_id"))
 	}
 
+	if h.cfg.IsNazaha() {
+		return h.generateNazahaReport(c, id, c.Query("format", "pdf"))
+	}
+
 	includeLogs, err := h.reportIncludeLogs(c)
 	if err != nil {
 		return utils.ErrorResponse(c, fiber.StatusForbidden, "Insufficient permissions")
@@ -676,6 +680,9 @@ func (h *IncidentHandler) GenerateCombinedReport(c *fiber.Ctx) error {
 	format := c.Query("format", "pdf")
 	if format != "pdf" && format != "html" {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(ctx, "report_format_pdf_html"))
+	}
+	if h.cfg.IsNazaha() {
+		return h.generateNazahaCombinedReport(c, ids, format)
 	}
 	includeLogs, err := h.reportIncludeLogs(c)
 	if err != nil {
