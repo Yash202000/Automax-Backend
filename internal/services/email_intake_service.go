@@ -119,13 +119,16 @@ func (s *emailIntakeService) ReturnAll(ctx context.Context, agent EmailAgent) (j
 }
 
 func (s *emailIntakeService) Close(ctx context.Context, agent EmailAgent, id int64, req *models.EmailIntakeCloseRequest) (json.RawMessage, error) {
+	link, err := s.repo.FindLink(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if link != nil && req.Outcome != "converted" {
+		return nil, ErrEmailAlreadyLinked
+	}
 	body := map[string]interface{}{"outcome": req.Outcome, "request_id": uuid.NewString()}
 	switch req.Outcome {
 	case "converted":
-		link, err := s.repo.FindLink(ctx, id)
-		if err != nil {
-			return nil, err
-		}
 		if link == nil {
 			return nil, ErrEmailNotLinked
 		}
