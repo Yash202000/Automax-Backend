@@ -56,6 +56,13 @@ var errorLogRules = []errorLogRule{
 		},
 		related: DraftRelated,
 	},
+	// Email intake
+	{
+		method: fiber.MethodPost,
+		path:   regexp.MustCompile(`^/api/v1/email-intake/`),
+		module: models.ErrorModuleIntegration,
+		action: func(c *fiber.Ctx) string { return "Email intake" },
+	},
 	// Draft attachments: upload failed.
 	{
 		method: fiber.MethodPost,

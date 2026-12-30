@@ -135,7 +135,7 @@ var Catalog = []Feature{
 		Code:              FeatureCallCentre,
 		Name:              "Call Centre",
 		Description:       "SIP call handling, call logs, caller sentiment analysis.",
-		PermissionModules: []string{"call-logs", "caller-sentiment"},
+		PermissionModules: []string{"call-logs", "caller-sentiment", "email-intake"},
 		TierMinimum:       "enterprise",
 	},
 }

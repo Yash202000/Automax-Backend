@@ -197,6 +197,9 @@ func (r *incidentDraftRepository) Delete(ctx context.Context, id, ownerID uuid.U
 		if res.RowsAffected == 0 {
 			return ErrDraftNotFound
 		}
+		if err := deleteEmailLinks(tx, []uuid.UUID{id}); err != nil {
+			return err
+		}
 		return deleteAttachmentsForDrafts(tx, []uuid.UUID{id}, &paths)
 	})
 	return paths, err
@@ -212,6 +215,11 @@ func deleteAttachmentsForDrafts(tx *gorm.DB, draftIDs []uuid.UUID, paths *[]stri
 		return err
 	}
 	return tx.Where("draft_id IN ?", draftIDs).Delete(&models.IncidentDraftAttachment{}).Error
+}
+
+// deleteEmailLinks keeps the links of published drafts.
+func deleteEmailLinks(tx *gorm.DB, draftIDs []uuid.UUID) error {
+	return tx.Where("draft_id IN ? AND incident_id IS NULL", draftIDs).Delete(&models.EmailIntakeLink{}).Error
 }
 
 func (r *incidentDraftRepository) PruneExpired(ctx context.Context, cutoff time.Time) (int64, []uuid.UUID, []string, error) {
@@ -231,6 +239,9 @@ func (r *incidentDraftRepository) PruneExpired(ctx context.Context, cutoff time.
 			return nil
 		}
 		if err := deleteAttachmentsForDrafts(tx, ids, &paths); err != nil {
+			return err
+		}
+		if err := deleteEmailLinks(tx, ids); err != nil {
 			return err
 		}
 		res := tx.Where("id IN ?", ids).Delete(&models.IncidentDraft{})
