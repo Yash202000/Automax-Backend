@@ -125,6 +125,7 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 		&models.CommentTemplate{},
 		&models.IncidentDraft{},
 		&models.IncidentDraftAttachment{},
+		&models.EmailIntakeLink{},
 		&models.FeedbackTemplate{},
 		// Incident models
 		&models.Incident{},
@@ -841,6 +842,9 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 		{Name: "Update Call Logs", Code: "call-logs:update", Module: "call-logs", Action: "update", ActionAr: "تحديث", Description: "Update call logs"},
 		{Name: "Delete Call Logs", Code: "call-logs:delete", Module: "call-logs", Action: "delete", ActionAr: "حذف", Description: "Delete call logs"},
 		{Name: "View All Call Logs", Code: "call-logs:view_all", Module: "call-logs", Action: "view_all", ActionAr: "عرض الكل", Description: "View call logs of other agents regardless of participation"},
+
+		// Email intake
+		{Name: "Handle Email Intake", Code: "email-intake:handle", Module: "email-intake", Action: "handle", ActionAr: "معالجة", Description: "View and handle the official mailbox emails assigned by Cintrix"},
 
 		// Call Recording History (audit of recording listens/downloads)
 		{Name: "View Call Recording History", Code: "call-recordings:history", Module: "call-recordings", Action: "history", ActionAr: "عرض السجل", Description: "View who listened to or downloaded call recordings"},

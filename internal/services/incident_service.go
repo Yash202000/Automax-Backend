@@ -537,6 +537,11 @@ func (s *incidentService) insertIncident(ctx context.Context, incident *models.I
 		if err != nil {
 			return err
 		}
+		// Must run before the delete, which removes links without an incident.
+		if err := tx.Model(&models.EmailIntakeLink{}).Where("draft_id = ?", draftID).
+			Updates(map[string]interface{}{"incident_id": incident.ID, "incident_number": incident.IncidentNumber}).Error; err != nil {
+			return err
+		}
 		// The stored files stay; they now belong to the incident.
 		if _, err := drafts.Delete(ctx, draftID, draftOwnerID); err != nil {
 			return err
