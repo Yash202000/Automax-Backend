@@ -180,6 +180,9 @@ func (s *emailIntakeService) CreateDraft(ctx context.Context, agent EmailAgent, 
 		CreatedBy:      agent.UserID,
 	}
 	if err := s.repo.CreateDraftWithLink(ctx, draft, link); err != nil {
+		if IsUniqueViolation(err) {
+			return uuid.Nil, ErrEmailAlreadyLinked
+		}
 		return uuid.Nil, err
 	}
 	return draft.ID, nil
