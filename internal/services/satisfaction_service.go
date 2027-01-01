@@ -36,7 +36,8 @@ type SatisfactionService interface {
 	HandleReply(ctx context.Context, incidentID uuid.UUID, satisfied bool, feedback *models.IncidentFeedback) error
 	// CancelOpen ends the open attempt because the incident was moved by someone else,
 	// clearing a pending flag. A nil actorID lists it under whoever sent the evaluation.
-	CancelOpen(ctx context.Context, incidentID uuid.UUID, reason string, actorID uuid.UUID) error
+	// movedTo is the state a user moved the incident to, or uuid.Nil.
+	CancelOpen(ctx context.Context, incidentID uuid.UUID, reason string, actorID, movedTo uuid.UUID) error
 	// RecordSent and RecordRefused add the outcome of SendForTransition to the history,
 	// once the transition has been committed or rolled back.
 	RecordSent(ctx context.Context, attempt *models.IncidentSatisfactionAttempt, previousFlag string)
@@ -165,7 +166,7 @@ func (s *satisfactionService) HandleReply(ctx context.Context, incidentID uuid.U
 		return err
 	}
 	if !stillWaiting(incident, attempt, trigger) {
-		if err := s.CancelOpen(ctx, incidentID, "incident left the evaluation state", uuid.Nil); err != nil {
+		if err := s.CancelOpen(ctx, incidentID, "incident left the evaluation state", uuid.Nil, uuid.Nil); err != nil {
 			return err
 		}
 		return ErrNoOpenEvaluation
@@ -367,7 +368,7 @@ func (s *satisfactionService) cancel(ctx context.Context, incidentID uuid.UUID, 
 	return attempt, nil
 }
 
-func (s *satisfactionService) CancelOpen(ctx context.Context, incidentID uuid.UUID, reason string, actorID uuid.UUID) error {
+func (s *satisfactionService) CancelOpen(ctx context.Context, incidentID uuid.UUID, reason string, actorID, movedTo uuid.UUID) error {
 	attempt, err := s.cancel(ctx, incidentID, reason)
 	if err != nil || attempt == nil {
 		return err
@@ -381,13 +382,34 @@ func (s *satisfactionService) CancelOpen(ctx context.Context, incidentID uuid.UU
 	}
 	entry := cancelledEntry(reason)
 	if incident.SatisfactionFlag == models.SatisfactionPending {
-		if err := s.repo.SetFlag(ctx, incidentID, ""); err != nil {
+		flag := s.manualMoveFlag(ctx, attempt.TriggerID, movedTo)
+		if err := s.repo.SetFlag(ctx, incidentID, flag); err != nil {
 			return err
 		}
-		entry.oldFlag = models.SatisfactionPending
+		entry.oldFlag, entry.newFlag = models.SatisfactionPending, flag
 	}
 	s.record(ctx, incidentID, actorID, entry)
 	return nil
+}
+
+// manualMoveFlag is the result a user's own move stands for: the trigger's closing state
+// means satisfied, its not-satisfied state means not satisfied, anywhere else no result.
+func (s *satisfactionService) manualMoveFlag(ctx context.Context, triggerID, movedTo uuid.UUID) string {
+	if movedTo == uuid.Nil {
+		return ""
+	}
+	trigger, err := s.repo.FindTrigger(ctx, triggerID)
+	if err != nil {
+		log.Printf("[satisfaction] failed to load trigger %s: %v", triggerID, err)
+		return ""
+	}
+	switch {
+	case trigger.FinalStateID != nil && *trigger.FinalStateID == movedTo:
+		return models.SatisfactionSatisfied
+	case trigger.NotSatisfiedStateID != nil && *trigger.NotSatisfiedStateID == movedTo:
+		return models.SatisfactionNotSatisfied
+	}
+	return ""
 }
 
 func (s *satisfactionService) HasSent(ctx context.Context, incidentID uuid.UUID) (bool, error) {

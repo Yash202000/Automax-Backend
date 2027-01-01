@@ -4684,7 +4684,7 @@ func (s *incidentService) executeTransition(ctx context.Context, incidentID uuid
 
 	// Someone moved the incident while it was waiting for a reply: that evaluation is over.
 	if s.satisfactionService != nil && !system && evaluation == nil && destStateID != fromStateID {
-		if err := s.satisfactionService.CancelOpen(ctx, incidentID, "incident moved by a user", userID); err != nil {
+		if err := s.satisfactionService.CancelOpen(ctx, incidentID, "incident moved by a user", userID, destStateID); err != nil {
 			log.Printf("[satisfaction] failed to cancel the open evaluation of incident %s: %v", incidentID, err)
 		}
 	}
