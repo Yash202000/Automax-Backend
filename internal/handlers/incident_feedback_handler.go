@@ -1,10 +1,14 @@
 package handlers
 
 import (
+	"errors"
 	"log"
+	"strings"
+	"time"
 
 	"github.com/automax/backend/internal/models"
 	"github.com/automax/backend/internal/repository"
+	"github.com/automax/backend/internal/services"
 	"github.com/automax/backend/pkg/constants"
 	"github.com/automax/backend/pkg/i18n"
 	"github.com/automax/backend/pkg/utils"
@@ -16,6 +20,11 @@ import (
 type IncidentFeedbackHandler struct {
 	incidentRepo       repository.IncidentRepository
 	publicFeedbackRepo repository.IncidentPublicFeedbackRepository
+	satisfaction       services.SatisfactionService
+}
+
+func (h *IncidentFeedbackHandler) SetSatisfactionService(svc services.SatisfactionService) {
+	h.satisfaction = svc
 }
 
 func NewIncidentFeedbackHandler(incidentRepo repository.IncidentRepository, publicFeedbackRepo repository.IncidentPublicFeedbackRepository) *IncidentFeedbackHandler {
@@ -76,6 +85,12 @@ func (h *IncidentFeedbackHandler) CreateFeedback(c *fiber.Ctx) error {
 		}
 	}
 
+	// A reply to an evaluation message. An incident can be evaluated several times, so the
+	// one-submission checks below do not apply: the open attempt is the guard.
+	if req.Satisfied != nil {
+		return h.handleEvaluationReply(c, incidentID, userID, &req)
+	}
+
 	// Block duplicate WhatsApp chatbot submissions (transition_history_id IS NULL).
 	// A regular agent feedback always has transition_history_id set, so this only
 	// fires when the chatbot tries to submit a second time for the same incident.
@@ -116,6 +131,47 @@ func (h *IncidentFeedbackHandler) CreateFeedback(c *fiber.Ctx) error {
 	}
 
 	return utils.SuccessResponse(c, fiber.StatusCreated, i18n.T(c.UserContext(), "feedback_created"), models.ToIncidentFeedbackResponse(created))
+}
+
+func (h *IncidentFeedbackHandler) handleEvaluationReply(c *fiber.Ctx, incidentID, userID uuid.UUID, req *models.IncidentFeedbackRequest) error {
+	satisfied := *req.Satisfied
+	comment := strings.TrimSpace(req.Comment)
+	if !satisfied && comment == "" {
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, i18n.T(c.UserContext(), "evaluation_reason_required"))
+	}
+	if h.satisfaction == nil {
+		return utils.ErrorResponse(c, fiber.StatusConflict, i18n.T(c.UserContext(), "no_open_evaluation"))
+	}
+
+	now := time.Now()
+	feedback := &models.IncidentFeedback{
+		IncidentID:  incidentID,
+		Rating:      req.Rating,
+		Comment:     comment,
+		CreatedByID: userID,
+		Data:        &models.IncidentFeedbackData{Satisfied: &satisfied, SubmittedAt: &now},
+	}
+	if err := h.satisfaction.HandleReply(c.UserContext(), incidentID, satisfied, feedback); err != nil {
+		if errors.Is(err, services.ErrNoOpenEvaluation) {
+			return utils.ErrorResponse(c, fiber.StatusConflict, i18n.T(c.UserContext(), "no_open_evaluation"))
+		}
+		log.Printf("[satisfaction] failed to handle reply for incident %s: %v", incidentID, err)
+		return utils.ErrorResponse(c, fiber.StatusInternalServerError, i18n.T(c.UserContext(), "failed_to_create_feedback"))
+	}
+	resp := models.EvaluationReplyResponse{
+		IncidentFeedbackResponse: models.ToIncidentFeedbackResponse(feedback),
+		Satisfied:                satisfied,
+	}
+	// The reply is already saved, so a failed reload only leaves out the incident fields.
+	if incident, err := h.incidentRepo.FindByIDWithRelations(c.UserContext(), incidentID); err != nil {
+		log.Printf("[satisfaction] failed to reload incident %s after its reply: %v", incidentID, err)
+	} else {
+		resp.SatisfactionFlag = incident.SatisfactionFlag
+		if state := incident.CurrentState; state != nil {
+			resp.CurrentState = &models.EvaluationReplyState{ID: state.ID, Name: state.Name, NameAr: state.NameAr}
+		}
+	}
+	return utils.SuccessResponse(c, fiber.StatusCreated, i18n.T(c.UserContext(), "feedback_created"), resp)
 }
 
 // ListAllFeedback returns all feedback entries across all incidents.

@@ -133,7 +133,6 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 		&models.IncidentComment{},
 		&models.IncidentAttachment{},
 		&models.IncidentFeedback{},
-		&models.IncidentPublicFeedback{},
 		&models.SmsFeedbackPending{},
 		&models.IncidentTransitionHistory{},
 		&models.IncidentRevision{},
@@ -173,6 +172,7 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 		&models.WorkflowStateTrigger{},
 		&models.WorkflowTransitionTrigger{},
 		&models.IntegrationExecutionLog{},
+		&models.IncidentSatisfactionAttempt{},
 		&models.IncidentBridge{},
 		&models.WebhookCallbackConfig{},
 		// MOMRA CRM outbound integration

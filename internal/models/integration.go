@@ -106,6 +106,19 @@ type WorkflowTransitionTrigger struct {
 	IsAsync               bool                `gorm:"default:true" json:"is_async"`
 	IsActive              bool                `gorm:"default:true" json:"is_active"`
 	Classifications       []Classification    `gorm:"many2many:workflow_transition_trigger_classifications;" json:"classifications,omitempty"`
+
+	// Satisfaction evaluation. When enabled, the script sends the evaluation message and the
+	// incident is tracked in incident_satisfaction_attempts. See satisfaction.go.
+	SatisfactionEnabled bool   `gorm:"default:false" json:"satisfaction_enabled"`
+	TimerValue          int    `gorm:"default:24" json:"timer_value"`
+	TimerUnit           string `gorm:"size:10;default:'hours'" json:"timer_unit"` // minutes, hours, days
+	MaxAttempts         int    `gorm:"default:4" json:"max_attempts"`
+	DefaultFlag         string `gorm:"size:20;default:'auto_satisfied'" json:"default_flag"` // applied on timeout
+	// AutoComplete has no DB default: GORM would replace an explicit false with it.
+	AutoComplete        bool       `json:"auto_complete"`
+	FinalStateID        *uuid.UUID `gorm:"type:uuid" json:"final_state_id"`
+	NotSatisfiedStateID *uuid.UUID `gorm:"type:uuid" json:"not_satisfied_state_id"`
+
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`
@@ -352,6 +365,16 @@ type WorkflowTransitionTriggerRequest struct {
 	IsAsync             *bool    `json:"is_async"`
 	IsActive            *bool    `json:"is_active"`
 	ClassificationIDs   []string `json:"classification_ids"`
+
+	// Satisfaction settings. On update, an omitted field keeps its current value.
+	SatisfactionEnabled *bool  `json:"satisfaction_enabled"`
+	TimerValue          *int   `json:"timer_value"`
+	TimerUnit           string `json:"timer_unit" validate:"omitempty,oneof=minutes hours days"`
+	MaxAttempts         *int   `json:"max_attempts"`
+	DefaultFlag         string `json:"default_flag" validate:"omitempty,oneof=satisfied not_satisfied auto_satisfied"`
+	AutoComplete        *bool  `json:"auto_complete"`
+	FinalStateID        string `json:"final_state_id" validate:"omitempty,uuid"`
+	NotSatisfiedStateID string `json:"not_satisfied_state_id" validate:"omitempty,uuid"`
 }
 
 type IntegrationScriptTestRequest struct {
