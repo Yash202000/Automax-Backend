@@ -377,32 +377,6 @@ func Migrate(db *gorm.DB, cfg *config.Config) error {
 		db.Exec(fmt.Sprintf(`ALTER TABLE IF EXISTS %s DROP COLUMN IF EXISTS strategic_goal_id`, table))
 	}
 
-	// Public feedback now lives in incident_feedbacks (record_type = 'public', extra fields in
-	// the data JSON column). Copy rows from the legacy table once; idempotent via ON CONFLICT.
-	// The legacy table is intentionally left in place as a rollback path.
-	if err := db.Exec(`
-DO $$
-BEGIN
-	IF to_regclass('incident_public_feedbacks') IS NOT NULL THEN
-		INSERT INTO incident_feedbacks (id, incident_id, rating, comment, created_by_id, record_type, data, created_at)
-		SELECT p.id, p.incident_id, 0, COALESCE(p.comment, ''), p.created_by, 'public',
-			json_strip_nulls(json_build_object(
-				'mobile_no', NULLIF(p.mobile_no, ''),
-				'source', NULLIF(p.source, ''),
-				'satisfied', p.satisfied,
-				'submitted_at', p.submitted_at,
-				'meta', NULLIF(p.meta, ''),
-				'reporter_id', p.reporter_id,
-				'complaint_id', p.complaint_id)),
-			p.created_at
-		FROM incident_public_feedbacks p
-		WHERE p.deleted_at IS NULL
-		ON CONFLICT (id) DO NOTHING;
-	END IF;
-END $$;`).Error; err != nil {
-		log.Printf("warning: failed to migrate public feedback into incident_feedbacks: %v", err)
-	}
-
 	db.Exec("ALTER TABLE lookup_categories ADD COLUMN IF NOT EXISTS redirect_url VARCHAR(500)")
 
 	// Auth settings: show_forgot_password toggle (default true). AutoMigrate adds
